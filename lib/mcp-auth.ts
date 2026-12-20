@@ -25,14 +25,20 @@ export const scope = "relay.read";
 let keys: ReturnType<typeof createRemoteJWKSet> | undefined;
 let keyUrl: string | undefined;
 
-export async function authorized(
+type AuthorizationResult =
+  | "authorized"
+  | "missing_token"
+  | "invalid_token"
+  | "insufficient_scope";
+
+export async function authorize(
   request: Request,
   config: NonNullable<ReturnType<typeof mcpConfig>>,
-) {
-  const token = /^Bearer (\S+)$/i.exec(
-    request.headers.get("authorization") ?? "",
-  )?.[1];
-  if (!token) return false;
+): Promise<AuthorizationResult> {
+  const header = request.headers.get("authorization");
+  if (!header) return "missing_token";
+  const token = /^Bearer (\S+)$/i.exec(header)?.[1];
+  if (!token) return "invalid_token";
   try {
     if (!keys || keyUrl !== config.jwks) {
       keys = createRemoteJWKSet(new URL(config.jwks));
@@ -45,11 +51,11 @@ export async function authorized(
       algorithms: ["RS256", "ES256"],
       requiredClaims: ["exp"],
     });
-    return (
-      typeof payload.scope === "string" &&
+    return typeof payload.scope === "string" &&
       payload.scope.split(" ").includes(scope)
-    );
+      ? "authorized"
+      : "insufficient_scope";
   } catch {
-    return false;
+    return "invalid_token";
   }
 }

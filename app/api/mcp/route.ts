@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { authorized, mcpConfig, scope } from "@/lib/mcp-auth";
+import { authorize, mcpConfig, scope } from "@/lib/mcp-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 function readServer(owner: string) {
@@ -92,11 +92,16 @@ export async function POST(request: Request) {
     origin !== "https://chatgpt.com"
   )
     return new Response(null, { status: 403 });
-  if (!(await authorized(request, config))) {
+  const authorization = await authorize(request, config);
+  if (authorization !== "authorized") {
+    const challenge = `Bearer resource_metadata="${config.origin}/.well-known/oauth-protected-resource/api/mcp", scope="${scope}"`;
     return new Response(null, {
-      status: 401,
+      status: authorization === "insufficient_scope" ? 403 : 401,
       headers: {
-        "WWW-Authenticate": `Bearer resource_metadata="${config.origin}/.well-known/oauth-protected-resource/api/mcp", scope="${scope}"`,
+        "WWW-Authenticate":
+          authorization === "missing_token"
+            ? challenge
+            : `${challenge}, error="${authorization}"`,
         "Cache-Control": "no-store",
       },
     });

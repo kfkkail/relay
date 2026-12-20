@@ -3,7 +3,6 @@ import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
-  Clock3,
   LoaderCircle,
   MessageCircle,
   Plus,
@@ -25,7 +24,6 @@ import {
 } from "@/lib/attachment-config";
 import { createClient } from "@/lib/supabase/client";
 import type { ResultDocument } from "@/lib/types";
-import labels from "@/lib/chat-activity.json";
 import { readProgress, type Progress } from "@/lib/chat-progress";
 import styles from "./chat.module.css";
 
@@ -48,7 +46,30 @@ type Turn = {
   }[];
 };
 
-function LiveActivity({ run }: { run: Turn["runs"][number] }) {
+function ReplyDots() {
+  return (
+    <span className={styles.dots} role="img" aria-label="Reply pending">
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
+function QueuedReply() {
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setDelayed(true), 10000);
+    return () => clearTimeout(timer);
+  }, []);
+  return delayed ? (
+    "Waiting for your worker to pick up this message."
+  ) : (
+    <ReplyDots />
+  );
+}
+
+export function LiveActivity({ run }: { run: Turn["runs"][number] }) {
   const [live, setLive] = useState<Progress | null>(null);
   useEffect(() => {
     if (!run.id) return;
@@ -67,9 +88,7 @@ function LiveActivity({ run }: { run: Turn["runs"][number] }) {
   }, [run.id]);
   const saved = readProgress(run.chat_progress);
   const current = live && live.step > (saved?.step ?? 0) ? live : saved;
-  return (
-    <span>{current?.message ?? labels[current?.activity ?? "start"]}</span>
-  );
+  return current?.message ? <span>{current.message}</span> : <ReplyDots />;
 }
 
 export function Chat({
@@ -546,15 +565,6 @@ export function Chat({
                       </div>
                     ) : (
                       <p className={styles.status} role="status">
-                        {run?.status === "working" ? (
-                          <LoaderCircle
-                            size={18}
-                            className={styles.spinner}
-                            aria-hidden="true"
-                          />
-                        ) : run?.status === "queued" ? (
-                          <Clock3 size={18} aria-hidden="true" />
-                        ) : null}
                         {run?.status === "failed" ? (
                           `Reply failed: ${(run.error || "Worker error").trim().replace(/[.!?]+$/, "")}. You can send your message again.`
                         ) : run?.status === "cancelled" ? (
@@ -562,7 +572,7 @@ export function Chat({
                         ) : run?.status === "working" ? (
                           <LiveActivity key={run.id} run={run} />
                         ) : (
-                          "Waiting for your worker. Replies will resume when it is online."
+                          <QueuedReply />
                         )}
                       </p>
                     )}

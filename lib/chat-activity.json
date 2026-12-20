@@ -1,0 +1,15 @@
+{
+  "start": "Starting the reply…",
+  "working": "Working on your request…",
+  "writing": "Writing the reply…",
+  "command": "Running a command…",
+  "edit": "Updating files…",
+  "tool": "Using a connected tool…",
+  "search": "Searching the web…",
+  "commandDone": "Reviewing command output…",
+  "editDone": "Reviewing file changes…",
+  "toolDone": "Reviewing tool results…",
+  "searchDone": "Reviewing search results…",
+  "documents": "Preparing documents…",
+  "finish": "Finishing the reply…"
+}

@@ -49,3 +49,17 @@ worker checks the existing claim endpoint. No worker needs an inbound port.
 The existing idle polling backoff covers missed signals, unavailable Realtime,
 and deployments without the signing secret. Running jobs still occupy their
 worker slots until they finish.
+
+## Live chat activity
+
+Apply the chat progress migration before deploying the web app, then update
+the worker. During a reply, the browser subscribes to a private Supabase
+Realtime channel for that run. The normal chat refresh restores the latest
+activity after a missed broadcast or reload.
+
+Codex chat runs map JSON events to fixed activity labels. Only a category
+and sequence number travel with the extra heartbeats. Bursts are coalesced,
+so short steps can be skipped. The OpenAI backend reports when the
+response is in progress and when text begins. Older workers show only a
+general reply status. Final Markdown and documents still
+arrive through the normal completion endpoint.

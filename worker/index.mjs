@@ -1,3 +1,4 @@
+import { progressReporter } from "./chat-progress.mjs";
 import { CHAT_CONTRACT } from "./chat-contract.mjs";
 import { createTaskRunner } from "./task-runner.mjs";
 import { runVehicleJob, vehicleCapabilities } from "./vehicles/handler.mjs";
@@ -130,6 +131,15 @@ async function processClaimedRun(claimed) {
   const { run, task, attachments = [] } = claimed;
   console.log(`Claimed run ${run.id} (attempt ${run.attempt})`);
   let attachmentDirectory;
+  const progress = task?.conversation
+    ? progressReporter((progress) =>
+        relayRequest(`/api/worker/runs/${run.id}/heartbeat`, {
+          method: "POST",
+          body: JSON.stringify({ progress }),
+          signal: AbortSignal.timeout(5000),
+        }),
+      )
+    : null;
   const stopHeartbeat =
     run.job_kind === "vehicle_search"
       ? async () => {}
@@ -195,14 +205,17 @@ async function processClaimedRun(claimed) {
       throw new Error(
         `Relay returned an unsupported deliverable: ${task.deliverable}`,
       );
+    progress?.report("start");
     const result = await taskRunner.run(
       {
         text: input + attachmentNote,
         attachments: localAttachments,
+        onActivity: progress?.report,
       },
       task.conversation ? CHAT_CONTRACT : definition.contract,
     );
 
+    progress?.report(result.documents?.length ? "documents" : "finish");
     const documents =
       taskRunner.backend === "codex"
         ? await collectResultDocuments(
@@ -249,6 +262,7 @@ async function processClaimedRun(claimed) {
       );
     }
   } finally {
+    progress?.stop();
     await stopHeartbeat();
     if (attachmentDirectory)
       await rm(attachmentDirectory, { recursive: true, force: true });

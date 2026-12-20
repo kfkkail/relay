@@ -20,6 +20,29 @@ afterEach(async () => {
 });
 
 describe("native Codex runner", () => {
+  it("separates chat activity from the final reply and ignores private events", async () => {
+    const command = await makeExecutable(`#!/usr/bin/env node
+import("node:fs").then((fs) => {
+if (!process.argv.includes("--json")) process.exit(1);
+const file = process.argv[process.argv.indexOf("--output-last-message")+1];
+console.log(JSON.stringify({type:"item.completed",item:{type:"reasoning",text:"private"}}));
+console.log(JSON.stringify({type:"item.started",item:{type:"command_execution",command:"secret"}}));
+console.log("x".repeat(300000));
+console.log(JSON.stringify({type:"item.completed",item:{type:"command_execution",aggregated_output:"secret"}}));
+fs.writeFileSync(file, JSON.stringify({resultMarkdown:"Done",documents:[]}));
+});
+`);
+    const activity = [];
+    const result = await runWithCodex("task", {
+      command,
+      workspace: await makeDirectory("relay-chat-"),
+      completionContract: "Reply",
+      onActivity: (value) => activity.push(value),
+    });
+    expect(activity).toEqual(["command", "commandDone"]);
+    expect(result).toEqual({ resultMarkdown: "Done", documents: [] });
+  }, 15000);
+
   it("uses Codex's auto-reviewed workspace sandbox with command network access", () => {
     const args = codexArguments("gpt-example");
 
@@ -336,6 +359,39 @@ describe("worker backend selection", () => {
         completionContract: "Trusted test contract",
       },
     });
+  });
+
+  it("reports OpenAI chat stages without sending partial output", async () => {
+    class FakeOpenAI {
+      responses = {
+        stream: () => ({
+          once(event, notify) {
+            if (
+              ["response.in_progress", "response.output_text.delta"].includes(
+                event,
+              )
+            )
+              notify({ delta: "private" });
+          },
+          finalResponse: async () => ({ output_text: "Done" }),
+        }),
+      };
+    }
+    const runner = createTaskRunner(
+      { RELAY_WORKER_BACKEND: "openai", OPENAI_API_KEY: "test-key" },
+      { OpenAI: FakeOpenAI },
+    );
+    const activity = [];
+    const result = await runner.run(
+      {
+        text: "hello",
+        attachments: [],
+        onActivity: (value) => activity.push(value),
+      },
+      "Reply",
+    );
+    expect(activity).toEqual(["working", "writing"]);
+    expect(result.resultMarkdown).toBe("Done");
   });
 
   it("keeps API-key validation for the OpenAI backend", () => {

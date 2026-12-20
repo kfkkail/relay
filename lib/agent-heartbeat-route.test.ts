@@ -45,6 +45,31 @@ describe("agent run heartbeat route", () => {
     ]);
   });
 
+  it("stores only validated activity codes and sequence numbers", async () => {
+    const db = database({ data: { id: "run-1" }, error: null });
+    mocks.requireWorker.mockResolvedValue({
+      supabase: db,
+      worker: { id: "worker-1" },
+    });
+    const post = (activity: string) =>
+      POST(
+        new Request("https://relay.test", {
+          method: "POST",
+          body: JSON.stringify({
+            progress: { activity, step: 2, text: "secret" },
+          }),
+        }),
+        { params: Promise.resolve({ runId: "run-1" }) },
+      );
+    expect((await post("private text")).status).toBe(400);
+    expect(db.query.update).not.toHaveBeenCalled();
+    expect((await post("command")).status).toBe(200);
+    expect(db.query.update).toHaveBeenCalledWith({
+      agent_heartbeat_at: expect.any(String),
+      chat_progress: { activity: "command", step: 2 },
+    });
+  });
+
   it("rejects a heartbeat after the run is no longer active", async () => {
     const db = database({ data: null, error: null });
     mocks.requireWorker.mockResolvedValue({

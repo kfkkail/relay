@@ -57,8 +57,11 @@ the worker. During a reply, the browser subscribes to a private Supabase
 Realtime channel for that run. The normal chat refresh restores the latest
 activity after a missed broadcast or reload.
 
-Codex chat runs map JSON events to fixed activity labels. Only a category
-and sequence number travel with the extra heartbeats. Bursts are coalesced,
+Codex chat runs use fixed activity labels until the first public update.
+The worker accepts a standalone RELAY_PROGRESS: line from an agent message
+(up to 160 characters). The text travels with the heartbeat and remains in
+the run's chat_progress JSON. Later public updates replace it. Tool output,
+reasoning items and unmarked messages are ignored for narration. Bursts are coalesced,
 so short steps can be skipped. The OpenAI backend reports when the
 response is in progress and when text begins. Older workers show only a
 general reply status. Final Markdown and documents still

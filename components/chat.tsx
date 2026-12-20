@@ -67,7 +67,9 @@ function LiveActivity({ run }: { run: Turn["runs"][number] }) {
   }, [run.id]);
   const saved = readProgress(run.chat_progress);
   const current = live && live.step > (saved?.step ?? 0) ? live : saved;
-  return <span>{labels[current?.activity ?? "start"]}</span>;
+  return (
+    <span>{current?.message ?? labels[current?.activity ?? "start"]}</span>
+  );
 }
 
 export function Chat({

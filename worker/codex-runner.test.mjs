@@ -24,6 +24,8 @@ describe("native Codex runner", () => {
     const command = await makeExecutable(`#!/usr/bin/env node
 import("node:fs").then((fs) => {
 if (!process.argv.includes("--json")) process.exit(1);
+if (!fs.readFileSync(0, "utf8").includes("RELAY_PROGRESS:")) process.exit(1);
+console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",phase:"commentary",text:"RELAY_PROGRESS: Checking the calendar…"}}));
 const file = process.argv[process.argv.indexOf("--output-last-message")+1];
 console.log(JSON.stringify({type:"item.completed",item:{type:"reasoning",text:"private"}}));
 console.log(JSON.stringify({type:"item.started",item:{type:"command_execution",command:"secret"}}));
@@ -37,9 +39,13 @@ fs.writeFileSync(file, JSON.stringify({resultMarkdown:"Done",documents:[]}));
       command,
       workspace: await makeDirectory("relay-chat-"),
       completionContract: "Reply",
-      onActivity: (value) => activity.push(value),
+      onActivity: (...values) => activity.push(values),
     });
-    expect(activity).toEqual(["command", "commandDone"]);
+    expect(activity).toEqual([
+      ["working", "Checking the calendar…"],
+      ["command"],
+      ["commandDone"],
+    ]);
     expect(result).toEqual({ resultMarkdown: "Done", documents: [] });
   }, 15000);
 

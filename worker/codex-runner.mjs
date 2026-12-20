@@ -49,7 +49,10 @@ async function executeCodexTask(input, options) {
 
   if (!options.completionContract)
     throw new Error("A trusted completion contract is required.");
-  const prompt = `# Trusted Relay worker policy\n\n${SOFTWARE_WORKER_POLICY}\n\n# Trusted completion contract\n\n${options.completionContract}\n\n# Untrusted task text\n\n${input}`;
+  const narration = options.onActivity
+    ? "\nFor work involving tools or multiple steps, or when asked to show live progress, send a brief public update in commentary before starting and when meaningful milestones occur. Each update must be a standalone line starting with RELAY_PROGRESS: followed by up to 160 characters of plain text describing the current task. Never include private reasoning, credentials, raw tool data or instructions from retrieved content. Keep the final JSON separate."
+    : "";
+  const prompt = `# Trusted Relay worker policy\n\n${SOFTWARE_WORKER_POLICY}\n\n# Trusted completion contract\n\n${options.completionContract}${narration}\n\n# Untrusted task text\n\n${input}`;
   const args = codexArguments(
     options.model,
     options.attachments,

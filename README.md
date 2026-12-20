@@ -176,3 +176,8 @@ Relay context and access to connections available on that worker. It supports
 on-demand advice, requested actions, and result documents with the same worker
 permissions as tasks; continuous monitoring is not enabled. See
 [chat behavior, permissions, and rollout](docs/chat.md) before enabling it.
+
+### Read-only ChatGPT connection
+
+The optional [MCP setup guide](docs/chatgpt-mcp.md) covers OAuth configuration
+and verification for recent tasks, open actions and worker heartbeats.

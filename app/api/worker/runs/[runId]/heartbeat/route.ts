@@ -1,3 +1,4 @@
+import { readProgress } from "@/lib/chat-progress";
 import { NextResponse } from "next/server";
 import { ApiError, apiErrorResponse } from "@/lib/http";
 import { requireWorker } from "@/lib/worker-auth";
@@ -9,9 +10,15 @@ export async function POST(
   try {
     const { runId } = await params;
     const { supabase, worker } = await requireWorker(request);
+    const body = request.body ? await request.json().catch(() => null) : null;
+    const progress = readProgress(body?.progress);
+    if (request.body && !progress) throw new ApiError("Invalid progress.");
     const { data: run, error } = await supabase
       .from("runs")
-      .update({ agent_heartbeat_at: new Date().toISOString() })
+      .update({
+        ...(progress ? { chat_progress: progress } : {}),
+        agent_heartbeat_at: new Date().toISOString(),
+      })
       .eq("id", runId)
       .eq("worker_id", worker.id)
       .eq("job_kind", "agent")

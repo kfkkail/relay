@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { realpath, stat } from "node:fs/promises";
-import { delimiter, isAbsolute } from "node:path";
+import { activityReader } from "./chat-progress.mjs";
+import { mkdir, mkdtemp, readFile, rm, realpath, stat } from "node:fs/promises";
+import { delimiter, isAbsolute, join } from "node:path";
 import { parseCodexResult } from "./result-documents.mjs";
 import { readRuntimeVersion, versionedFailure } from "./runtime-version.mjs";
 
@@ -49,18 +50,47 @@ async function executeCodexTask(input, options) {
   if (!options.completionContract)
     throw new Error("A trusted completion contract is required.");
   const prompt = `# Trusted Relay worker policy\n\n${SOFTWARE_WORKER_POLICY}\n\n# Trusted completion contract\n\n${options.completionContract}\n\n# Untrusted task text\n\n${input}`;
-  const output = await execute(
-    command,
-    codexArguments(options.model, options.attachments, additionalDirectories),
-    prompt,
-    {
-      cwd: workspace,
-      env: environment,
-      timeoutMs,
-      onDiagnostic: options.onDiagnostic,
-    },
+  const args = codexArguments(
+    options.model,
+    options.attachments,
+    additionalDirectories,
   );
-  return parseCodexResult(output);
+  const config = {
+    cwd: workspace,
+    env: environment,
+    timeoutMs,
+    onDiagnostic: options.onDiagnostic,
+  };
+  if (!options.onActivity)
+    return parseCodexResult(await execute(command, args, prompt, config));
+
+  // Keep the final reply separate from the unbounded JSONL activity stream.
+  const scratch = join(workspace, ".relay");
+  await mkdir(scratch, { recursive: true, mode: 0o700 });
+  const directory = await mkdtemp(join(scratch, "reply-"));
+  try {
+    const file = join(directory, "reply");
+    args.splice(1, 0, "--json", "--output-last-message", file);
+    await execute(command, args, prompt, {
+      ...config,
+      consume: activityReader(options.onActivity),
+    });
+    const info = await stat(file).catch(() => null);
+    if (!info?.isFile()) throw new Error("Codex CLI returned no final reply.");
+    if (info.size > MAX_RESULT_LENGTH * 4)
+      throw new Error(
+        "Codex CLI result exceeded Relay's 200,000-character limit.",
+      );
+    const output = await readFile(file, "utf8");
+    if (output.length > MAX_RESULT_LENGTH)
+      throw new Error(
+        "Codex CLI result exceeded Relay's 200,000-character limit.",
+      );
+    if (!output.trim()) throw new Error("Codex CLI returned an empty result.");
+    return parseCodexResult(output.trim());
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 export function codexArguments(
@@ -167,6 +197,7 @@ async function execute(command, args, input, options) {
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
+      if (options.consume) return options.consume(chunk);
       stdout += chunk;
       if (stdout.length > MAX_RESULT_LENGTH) {
         child.kill("SIGTERM");
@@ -203,6 +234,7 @@ async function execute(command, args, input, options) {
         }
         return finish(new Error(codexFailure(stderr, code, signal)));
       }
+      if (options.consume) return finish(null);
       const result = stdout.trim();
       if (!result)
         return finish(new Error("Codex CLI returned an empty result."));

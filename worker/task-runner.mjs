@@ -29,6 +29,7 @@ export function createTaskRunner(env = process.env, dependencies = {}) {
             env.RELAY_CODEX_ADDITIONAL_WRITABLE_DIRS || undefined,
           env,
           attachments: payload.attachments,
+          onActivity: payload.onActivity,
           completionContract,
         });
       },
@@ -53,11 +54,24 @@ export function createTaskRunner(env = process.env, dependencies = {}) {
             detail: "auto",
           });
         }
-        const response = await client.responses.create({
+        const request = {
           model,
           instructions: `${OPENAI_INSTRUCTIONS}\n\nTrusted completion contract for this run:\n${completionContract}`,
           input: [{ role: "user", content }],
-        });
+        };
+        let response;
+        if (payload.onActivity) {
+          const stream = client.responses.stream(request);
+          stream.once("response.in_progress", () =>
+            payload.onActivity("working"),
+          );
+          stream.once("response.output_text.delta", () =>
+            payload.onActivity("writing"),
+          );
+          response = await stream.finalResponse();
+        } else {
+          response = await client.responses.create(request);
+        }
         return { resultMarkdown: response.output_text, documents: [] };
       },
     };

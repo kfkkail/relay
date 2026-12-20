@@ -25,6 +25,8 @@ import {
 } from "@/lib/attachment-config";
 import { createClient } from "@/lib/supabase/client";
 import type { ResultDocument } from "@/lib/types";
+import labels from "@/lib/chat-activity.json";
+import { readProgress, type Progress } from "@/lib/chat-progress";
 import styles from "./chat.module.css";
 
 const KEYBOARD_PULL_SLOP = 12;
@@ -37,12 +39,36 @@ type Turn = {
   chat_message: string;
   task_attachments?: ChatAttachment[];
   runs: {
+    id?: string;
+    chat_progress?: Progress | null;
     status: string;
     result_markdown: string | null;
     error: string | null;
     result_documents?: ResultDocument[];
   }[];
 };
+
+function LiveActivity({ run }: { run: Turn["runs"][number] }) {
+  const [live, setLive] = useState<Progress | null>(null);
+  useEffect(() => {
+    if (!run.id) return;
+    const client = createClient();
+    const channel = client
+      .channel(`chat-progress:${run.id}`, { config: { private: true } })
+      .on("broadcast", { event: "progress" }, ({ payload }) => {
+        const update = readProgress(payload);
+        if (update)
+          setLive((old) => (old && old.step >= update.step ? old : update));
+      })
+      .subscribe();
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [run.id]);
+  const saved = readProgress(run.chat_progress);
+  const current = live && live.step > (saved?.step ?? 0) ? live : saved;
+  return <span>{labels[current?.activity ?? "start"]}</span>;
+}
 
 export function Chat({
   initialId = null,
@@ -124,6 +150,7 @@ export function Chat({
     };
   }, []);
 
+  const queued = turns.some((turn) => turn.runs[0]?.status === "queued");
   useEffect(() => {
     const controller = new AbortController();
     let running = false;
@@ -151,12 +178,12 @@ export function Chat({
       }
     }
     void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
+    const timer = setInterval(() => void refresh(), queued ? 1500 : 5000);
     return () => {
       controller.abort();
       clearInterval(timer);
     };
-  }, [id, revision]);
+  }, [id, revision, queued]);
 
   useEffect(() => {
     const scroller = messages.current;
@@ -526,13 +553,15 @@ export function Chat({
                         ) : run?.status === "queued" ? (
                           <Clock3 size={18} aria-hidden="true" />
                         ) : null}
-                        {run?.status === "failed"
-                          ? `Reply failed: ${(run.error || "Worker error").trim().replace(/[.!?]+$/, "")}. You can send your message again.`
-                          : run?.status === "cancelled"
-                            ? "Reply cancelled. You can send another message."
-                            : run?.status === "working"
-                              ? "Reading context and preparing a reply…"
-                              : "Waiting for your worker. Replies will resume when it is online."}
+                        {run?.status === "failed" ? (
+                          `Reply failed: ${(run.error || "Worker error").trim().replace(/[.!?]+$/, "")}. You can send your message again.`
+                        ) : run?.status === "cancelled" ? (
+                          "Reply cancelled. You can send another message."
+                        ) : run?.status === "working" ? (
+                          <LiveActivity key={run.id} run={run} />
+                        ) : (
+                          "Waiting for your worker. Replies will resume when it is online."
+                        )}
                       </p>
                     )}
                     <ResultDocuments

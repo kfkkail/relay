@@ -29,7 +29,7 @@ export async function GET(request: Request) {
       const { data, error } = await supabase
         .from("tasks")
         .select(
-          "id,chat_message,created_at,task_attachments(id,file_name),runs:runs!runs_task_id_fkey(id,status,result_markdown,error,attempt,result_documents(id,display_filename,mime_type,byte_size,description))",
+          "id,chat_message,created_at,task_attachments(id,file_name),runs:runs!runs_task_id_fkey(id,status,chat_progress,result_markdown,error,attempt,result_documents(id,display_filename,mime_type,byte_size,description))",
         )
         .eq("conversation_id", id)
         .not("task_attachments.finalized_at", "is", null)

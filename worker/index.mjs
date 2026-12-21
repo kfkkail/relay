@@ -214,6 +214,8 @@ async function processClaimedRun(claimed) {
         text: input + attachmentNote,
         attachments: localAttachments,
         onActivity: progress?.report,
+        chatInstructions:
+          task.conversation && !run.feedback ? task.instructions : undefined,
       },
       task.conversation ? CHAT_CONTRACT : definition.contract,
     );

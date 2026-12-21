@@ -30,6 +30,7 @@ export function createTaskRunner(env = process.env, dependencies = {}) {
           env,
           attachments: payload.attachments,
           onActivity: payload.onActivity,
+          chatEffort: chatEffort(payload.chatInstructions, payload.attachments),
           completionContract,
         });
       },
@@ -89,4 +90,32 @@ function required(env, name) {
   if (!value)
     throw new Error(`${name} is required when RELAY_WORKER_BACKEND=openai.`);
   return value;
+}
+
+// The claim embeds history and the database snapshot before the current turn.
+// Reserve low effort for self-contained replies. Ambiguous follow-ups keep defaults.
+export function chatEffort(instructions, attachments = []) {
+  if (instructions == null) return undefined;
+  if (attachments.length) return "high";
+  const marker = "\nCurrent message:\n";
+  const start = instructions.indexOf(marker);
+  if (start < 0) return undefined;
+  const message = instructions.slice(start + marker.length).trim();
+  if (
+    message.length > 400 ||
+    /\b(think (hard|deeply|carefully)|debug|diagnose|investigate|analy[sz]e|implement|refactor|optimi[sz]e|prove|compare|troubleshoot|design|audit|benchmark)\b/i.test(
+      message,
+    )
+  )
+    return "high";
+  if (
+    /^(hi|hello|hey|thanks|thank you|good (morning|evening|afternoon))[.! ]*$/i.test(
+      message,
+    ) ||
+    /^(?:please )?(?:reply|respond) with "[^"\n]{1,160}"(?: without using any tools or accessing files)?[.!]?$/i.test(
+      message,
+    )
+  )
+    return "low";
+  return undefined;
 }

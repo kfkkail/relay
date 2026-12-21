@@ -57,6 +57,7 @@ async function executeCodexTask(input, options) {
     options.model,
     options.attachments,
     additionalDirectories,
+    options.chatEffort,
   );
   const config = {
     cwd: workspace,
@@ -100,6 +101,7 @@ export function codexArguments(
   model,
   attachments = [],
   additionalDirectories = [],
+  chatEffort,
 ) {
   const args = [
     "exec",
@@ -117,6 +119,10 @@ export function codexArguments(
     "-c",
     'web_search="disabled"',
   ];
+  if (chatEffort === "low")
+    args.push("-c", 'service_tier="fast"', "-c", 'model_reasoning_effort="low"');
+  else if (chatEffort === "high")
+    args.push("-c", 'model_reasoning_effort="high"');
   for (const directory of additionalDirectories)
     args.push("--add-dir", directory);
   if (model) args.push("--model", model);

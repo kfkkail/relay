@@ -496,3 +496,47 @@ async function makeExecutable(contents) {
   await chmod(path, 0o755);
   return path;
 }
+
+describe("chat reasoning", () => {
+  const runner = createTaskRunner(
+    { RELAY_WORKER_BACKEND: "codex" },
+    {
+      runCodex: (_, options) =>
+        codexArguments(undefined, [], [], options.chatEffort),
+    },
+  );
+  function args(message, attachments = []) {
+    return runner.run(
+      {
+        text: "prompt",
+        attachments,
+        chatInstructions: "history: debug this\nCurrent message:\n" + message,
+      },
+      "contract",
+    );
+  }
+  it("uses Fast and low only for simple replies", () => {
+    for (const message of [
+      "Hello!",
+      'Reply with "Hello, Kail!" without using any tools or accessing files.',
+    ]) {
+      expect(args(message)).toContain('service_tier="fast"');
+      expect(args(message)).toContain('model_reasoning_effort="low"');
+    }
+  });
+  it("raises effort for difficult or image requests", () => {
+    for (const flags of [
+      args("Debug this"),
+      args("Think carefully about this"),
+      args("hi", [{}]),
+      args("x".repeat(401)),
+    ]) {
+      expect(flags).toContain('model_reasoning_effort="high"');
+      expect(flags).not.toContain('service_tier="fast"');
+    }
+  });
+  it("preserves defaults for follow-ups and ordinary tasks", () => {
+    expect(args("Do that")).toEqual(codexArguments());
+    expect(runner.run("hello", "contract")).toEqual(codexArguments());
+  });
+});

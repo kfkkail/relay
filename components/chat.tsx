@@ -1,6 +1,12 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ChevronLeft,
   LoaderCircle,
@@ -25,6 +31,16 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import type { ResultDocument } from "@/lib/types";
 import { readProgress, type Progress } from "@/lib/chat-progress";
+import {
+  startChatTiming,
+  noteChatFinished,
+  takeChatTiming,
+} from "@/lib/chat-latency";
+import {
+  watchChatRefresh,
+  chatPollInterval,
+  subscribeToChatRun,
+} from "@/lib/chat-refresh";
 import styles from "./chat.module.css";
 
 const KEYBOARD_PULL_SLOP = 12;
@@ -38,6 +54,9 @@ type Turn = {
   task_attachments?: ChatAttachment[];
   runs: {
     id?: string;
+    queued_at?: string;
+    started_at?: string | null;
+    finished_at?: string | null;
     chat_progress?: Progress | null;
     status: string;
     result_markdown: string | null;
@@ -69,23 +88,32 @@ function QueuedReply() {
   );
 }
 
-export function LiveActivity({ run }: { run: Turn["runs"][number] }) {
+export function LiveActivity({
+  run,
+  messageId,
+  onRefresh,
+}: {
+  run: Turn["runs"][number];
+  messageId?: string;
+  onRefresh?: () => void;
+}) {
   const [live, setLive] = useState<Progress | null>(null);
   useEffect(() => {
     if (!run.id) return;
-    const client = createClient();
-    const channel = client
-      .channel(`chat-progress:${run.id}`, { config: { private: true } })
-      .on("broadcast", { event: "progress" }, ({ payload }) => {
+    return subscribeToChatRun(createClient(), run.id, {
+      onProgress: (payload) => {
         const update = readProgress(payload);
         if (update)
           setLive((old) => (old && old.step >= update.step ? old : update));
-      })
-      .subscribe();
-    return () => {
-      void client.removeChannel(channel);
-    };
-  }, [run.id]);
+      },
+      onFinished: () => {
+        if (messageId) noteChatFinished(messageId);
+        onRefresh?.();
+      },
+      onSubscribed: () => onRefresh?.(),
+    });
+  }, [run.id, messageId, onRefresh]);
+  if (run.status === "queued") return <QueuedReply />;
   const saved = readProgress(run.chat_progress);
   const current = live && live.step > (saved?.step ?? 0) ? live : saved;
   return current?.message ? <span>{current.message}</span> : <ReplyDots />;
@@ -128,6 +156,16 @@ export function Chat({
   } | null>(null);
   const followLatest = useRef(true);
   const refreshVersion = useRef(0);
+  const refreshNow = useRef<(() => void) | null>(null);
+  const refreshRun = useCallback(() => {
+    refreshNow.current?.();
+  }, []);
+
+  useEffect(() => {
+    const sample = takeChatTiming(turns);
+    if (sample) console.debug("Chat latency", sample);
+  }, [turns]);
+
   // Reuse IDs on network failure so retrying cannot enqueue a duplicate turn.
   const pending = useRef<{
     conversationId: string;
@@ -172,39 +210,48 @@ export function Chat({
   }, []);
 
   const queued = turns.some((turn) => turn.runs[0]?.status === "queued");
+  const active = turns.some((turn) =>
+    ["queued", "working"].includes(turn.runs[0]?.status),
+  );
+  const pollInterval = chatPollInterval({ queued, active });
   useEffect(() => {
-    const controller = new AbortController();
-    let running = false;
-    async function refresh() {
-      if (running) return;
-      running = true;
-      const version = refreshVersion.current;
-      try {
-        const response = await fetch(`/api/chat${id ? `?id=${id}` : ""}`, {
-          signal: controller.signal,
-          cache: "no-store",
-        });
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.error || "Could not load chat.");
-        if (!controller.signal.aborted && version === refreshVersion.current) {
-          setConversations(body.conversations);
-          setTurns(body.turns);
-          setLoaded(true);
+    const watcher = watchChatRefresh({
+      interval: pollInterval,
+      async load(signal) {
+        const version = refreshVersion.current;
+        try {
+          const response = await fetch(`/api/chat${id ? `?id=${id}` : ""}`, {
+            signal,
+            cache: "no-store",
+          });
+          const body = await response.json();
+          if (!response.ok)
+            throw new Error(body.error || "Could not load chat.");
+          if (!signal.aborted && version === refreshVersion.current) {
+            setConversations(body.conversations);
+            setTurns(body.turns);
+            setLoaded(true);
+          }
+        } catch (e) {
+          if (!signal.aborted && version === refreshVersion.current)
+            setError(e instanceof Error ? e.message : "Could not load chat.");
         }
-      } catch (e) {
-        if (!controller.signal.aborted && version === refreshVersion.current)
-          setError(e instanceof Error ? e.message : "Could not load chat.");
-      } finally {
-        running = false;
-      }
-    }
-    void refresh();
-    const timer = setInterval(() => void refresh(), queued ? 1500 : 5000);
-    return () => {
-      controller.abort();
-      clearInterval(timer);
+      },
+    });
+    refreshNow.current = watcher.refresh;
+    const onFocus = () => watcher.refresh();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") watcher.refresh();
     };
-  }, [id, revision, queued]);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      refreshNow.current = null;
+      watcher.stop();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [id, revision, pollInterval]);
 
   useEffect(() => {
     const scroller = messages.current;
@@ -241,10 +288,6 @@ export function Chat({
     }
   }
 
-  const active = turns.some((turn) =>
-    ["queued", "working"].includes(turn.runs[0]?.status),
-  );
-
   async function send() {
     if (!loaded || busy || active || (!message.trim() && !image)) return;
     const text = message.trim() || "Describe this image.";
@@ -258,6 +301,7 @@ export function Chat({
             image,
           };
     pending.current = payload;
+    startChatTiming(payload.messageId);
     setBusy(true);
     setError("");
     refreshVersion.current++;
@@ -294,6 +338,7 @@ export function Chat({
       if (!id) router.replace(`/chat?id=${payload.conversationId}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not send message.");
+      refreshRun();
     } finally {
       setBusy(false);
     }
@@ -569,8 +614,14 @@ export function Chat({
                           `Reply failed: ${(run.error || "Worker error").trim().replace(/[.!?]+$/, "")}. You can send your message again.`
                         ) : run?.status === "cancelled" ? (
                           "Reply cancelled. You can send another message."
-                        ) : run?.status === "working" ? (
-                          <LiveActivity key={run.id} run={run} />
+                        ) : run?.status === "working" ||
+                          run?.status === "queued" ? (
+                          <LiveActivity
+                            key={run.id}
+                            run={run}
+                            messageId={turn.id}
+                            onRefresh={refreshRun}
+                          />
                         ) : (
                           <QueuedReply />
                         )}

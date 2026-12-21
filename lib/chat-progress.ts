@@ -1,7 +1,22 @@
-import labels from "./chat-activity.json";
+// Keep accepting activity codes from workers that send status-only heartbeats.
+const activities = [
+  "start",
+  "working",
+  "writing",
+  "command",
+  "edit",
+  "tool",
+  "search",
+  "commandDone",
+  "editDone",
+  "toolDone",
+  "searchDone",
+  "documents",
+  "finish",
+] as const;
 
 export type Progress = {
-  activity: keyof typeof labels;
+  activity: (typeof activities)[number];
   step: number;
   message?: string;
 };
@@ -11,7 +26,7 @@ export function readProgress(input: unknown): Progress | null {
   const { activity, step, message } = input as Progress;
   if (
     typeof activity !== "string" ||
-    !Object.hasOwn(labels, activity) ||
+    !activities.includes(activity) ||
     !Number.isSafeInteger(step) ||
     step < 1
   )

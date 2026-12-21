@@ -75,8 +75,10 @@ Apply the chat_finished migration to enable immediate refresh. Queued and
 working replies listen on their existing private progress channel. Completion,
 failure and cancellation send an empty `finished` signal. The browser reloads
 the authenticated chat on that signal and whenever it joins or rejoins the
-channel. Polling continues every 1.5 seconds while queued and every five
-seconds otherwise, including when Realtime is unavailable.
+channel. Polling continues every 1.5 seconds while queued, every five seconds
+while working, and every 30 seconds when idle, including when Realtime is
+unavailable. Returning to the window or making the page visible triggers an
+immediate refresh.
 
 For a message sent in this tab, filter the browser debug console for
 `Chat latency`. Match the run ID with the worker log. All durations are
@@ -85,6 +87,9 @@ milliseconds and some overlap.
 - `queueMs` and `executionMs` use database queue, start and finish timestamps.
 - `runnerMs` measures the worker backend call, including process startup.
   `publishMs` covers document handling and the completion request on success.
+  Worker samples also record `outcome` and `totalMs` for completed and failed
+  runs. A backend failure reports the elapsed runner time; a failure before
+  the backend starts omits it.
 - `sendToRenderMs` starts before any image upload and ends after React commits
   the terminal reply. `notificationToRenderMs` starts at the finished signal
   and is absent when a refresh finds the answer first.

@@ -1,5 +1,6 @@
 import { progressReporter } from "./chat-progress.mjs";
 import { CHAT_CONTRACT } from "./chat-contract.mjs";
+import { createChatLatency } from "./chat-latency.mjs";
 import { createTaskRunner } from "./task-runner.mjs";
 import { runVehicleJob, vehicleCapabilities } from "./vehicles/handler.mjs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -131,6 +132,7 @@ async function processClaimedRun(claimed) {
   const { run, task, attachments = [] } = claimed;
   console.log(`Claimed run ${run.id} (attempt ${run.attempt})`);
   let attachmentDirectory;
+  const latency = task?.conversation ? createChatLatency(run.id) : null;
   const progress = task?.conversation
     ? progressReporter((progress) =>
         relayRequest(`/api/worker/runs/${run.id}/heartbeat`, {
@@ -206,7 +208,7 @@ async function processClaimedRun(claimed) {
         `Relay returned an unsupported deliverable: ${task.deliverable}`,
       );
     progress?.report("start");
-    const runnerStart = performance.now();
+    latency?.startRunner();
     const result = await taskRunner.run(
       {
         text: input + attachmentNote,
@@ -216,7 +218,7 @@ async function processClaimedRun(claimed) {
       task.conversation ? CHAT_CONTRACT : definition.contract,
     );
 
-    const runnerEnd = performance.now();
+    latency?.endRunner();
     progress?.report(result.documents?.length ? "documents" : "finish");
     const documents =
       taskRunner.backend === "codex"
@@ -249,14 +251,10 @@ async function processClaimedRun(claimed) {
         documentIds,
       }),
     });
-    if (task.conversation)
-      console.log("Chat latency", {
-        runId: run.id,
-        runnerMs: Math.round(runnerEnd - runnerStart),
-        publishMs: Math.round(performance.now() - runnerEnd),
-      });
+    latency?.finish("completed");
     console.log(`Completed run ${run.id}`);
   } catch (error) {
+    latency?.endRunner();
     const message = safeError(error);
     console.error(`Run ${run.id} failed: ${message}`);
     try {
@@ -268,6 +266,8 @@ async function processClaimedRun(claimed) {
       console.error(
         `Could not report failure for ${run.id}: ${safeError(reportError)}`,
       );
+    } finally {
+      latency?.finish("failed");
     }
   } finally {
     progress?.stop();

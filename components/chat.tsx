@@ -1,6 +1,12 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ChevronLeft,
   LoaderCircle,
@@ -25,6 +31,11 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import type { ResultDocument } from "@/lib/types";
 import { readProgress, type Progress } from "@/lib/chat-progress";
+import {
+  startChatTiming,
+  noteChatFinished,
+  takeChatTiming,
+} from "@/lib/chat-latency";
 import styles from "./chat.module.css";
 
 const KEYBOARD_PULL_SLOP = 12;
@@ -38,6 +49,9 @@ type Turn = {
   task_attachments?: ChatAttachment[];
   runs: {
     id?: string;
+    queued_at?: string;
+    started_at?: string | null;
+    finished_at?: string | null;
     chat_progress?: Progress | null;
     status: string;
     result_markdown: string | null;
@@ -69,7 +83,15 @@ function QueuedReply() {
   );
 }
 
-export function LiveActivity({ run }: { run: Turn["runs"][number] }) {
+export function LiveActivity({
+  run,
+  messageId,
+  onRefresh,
+}: {
+  run: Turn["runs"][number];
+  messageId?: string;
+  onRefresh?: () => void;
+}) {
   const [live, setLive] = useState<Progress | null>(null);
   useEffect(() => {
     if (!run.id) return;
@@ -81,11 +103,19 @@ export function LiveActivity({ run }: { run: Turn["runs"][number] }) {
         if (update)
           setLive((old) => (old && old.step >= update.step ? old : update));
       })
-      .subscribe();
+      .on("broadcast", { event: "finished" }, () => {
+        if (messageId) noteChatFinished(messageId);
+        onRefresh?.();
+      })
+      .subscribe((status) => {
+        // Close the gap between fetching the run and joining its channel.
+        if (status === "SUBSCRIBED") onRefresh?.();
+      });
     return () => {
       void client.removeChannel(channel);
     };
-  }, [run.id]);
+  }, [run.id, messageId, onRefresh]);
+  if (run.status === "queued") return <QueuedReply />;
   const saved = readProgress(run.chat_progress);
   const current = live && live.step > (saved?.step ?? 0) ? live : saved;
   return current?.message ? <span>{current.message}</span> : <ReplyDots />;
@@ -128,6 +158,16 @@ export function Chat({
   } | null>(null);
   const followLatest = useRef(true);
   const refreshVersion = useRef(0);
+  const refreshRun = useCallback(() => {
+    refreshVersion.current++;
+    setRevision((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    const sample = takeChatTiming(turns);
+    if (sample) console.debug("Chat latency", sample);
+  }, [turns]);
+
   // Reuse IDs on network failure so retrying cannot enqueue a duplicate turn.
   const pending = useRef<{
     conversationId: string;
@@ -258,6 +298,7 @@ export function Chat({
             image,
           };
     pending.current = payload;
+    startChatTiming(payload.messageId);
     setBusy(true);
     setError("");
     refreshVersion.current++;
@@ -569,8 +610,14 @@ export function Chat({
                           `Reply failed: ${(run.error || "Worker error").trim().replace(/[.!?]+$/, "")}. You can send your message again.`
                         ) : run?.status === "cancelled" ? (
                           "Reply cancelled. You can send another message."
-                        ) : run?.status === "working" ? (
-                          <LiveActivity key={run.id} run={run} />
+                        ) : run?.status === "working" ||
+                          run?.status === "queued" ? (
+                          <LiveActivity
+                            key={run.id}
+                            run={run}
+                            messageId={turn.id}
+                            onRefresh={refreshRun}
+                          />
                         ) : (
                           <QueuedReply />
                         )}

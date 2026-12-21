@@ -206,6 +206,7 @@ async function processClaimedRun(claimed) {
         `Relay returned an unsupported deliverable: ${task.deliverable}`,
       );
     progress?.report("start");
+    const runnerStart = performance.now();
     const result = await taskRunner.run(
       {
         text: input + attachmentNote,
@@ -215,6 +216,7 @@ async function processClaimedRun(claimed) {
       task.conversation ? CHAT_CONTRACT : definition.contract,
     );
 
+    const runnerEnd = performance.now();
     progress?.report(result.documents?.length ? "documents" : "finish");
     const documents =
       taskRunner.backend === "codex"
@@ -247,6 +249,12 @@ async function processClaimedRun(claimed) {
         documentIds,
       }),
     });
+    if (task.conversation)
+      console.log("Chat latency", {
+        runId: run.id,
+        runnerMs: Math.round(runnerEnd - runnerStart),
+        publishMs: Math.round(performance.now() - runnerEnd),
+      });
     console.log(`Completed run ${run.id}`);
   } catch (error) {
     const message = safeError(error);

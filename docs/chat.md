@@ -68,3 +68,26 @@ reasoning items and unmarked messages are ignored for narration. Bursts are coal
 so short steps can be skipped. Workers that send only activity codes
 leave the dots visible. Final Markdown and documents still arrive through
 the normal completion endpoint.
+
+## Reply delivery and latency
+
+Apply the chat_finished migration to enable immediate refresh. Queued and
+working replies listen on their existing private progress channel. Completion,
+failure and cancellation send an empty `finished` signal. The browser reloads
+the authenticated chat on that signal and whenever it joins or rejoins the
+channel. Polling continues every 1.5 seconds while queued and every five
+seconds otherwise, including when Realtime is unavailable.
+
+For a message sent in this tab, filter the browser debug console for
+`Chat latency`. Match the run ID with the worker log. All durations are
+milliseconds and some overlap.
+
+- `queueMs` and `executionMs` use database queue, start and finish timestamps.
+- `runnerMs` measures the worker backend call, including process startup.
+  `publishMs` covers document handling and the completion request on success.
+- `sendToRenderMs` starts before any image upload and ends after React commits
+  the terminal reply. `notificationToRenderMs` starts at the finished signal
+  and is absent when a refresh finds the answer first.
+
+The browser tracks only the latest submission in memory. Reloading the page
+clears it. Missing timestamps are omitted. These logs contain no chat text.

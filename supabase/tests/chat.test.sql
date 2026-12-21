@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(25);
+select plan(26);
 insert into auth.users(id) values ('00000000-0000-4000-8000-000000000091'),('00000000-0000-4000-8000-000000000092');
 select ok(not has_function_privilege('anon','public.send_chat_message(uuid,uuid,text)','EXECUTE'),'Anonymous chat is denied');
 select ok(has_table_privilege('authenticated','public.conversations','SELECT'),'Authenticated users can read their own conversations');
@@ -33,6 +33,11 @@ select set_config('request.jwt.claims','{}',true);
 -- Worker completion is privileged; application users must not update runs directly.
 reset role;
 update public.runs set status='completed',result_markdown='Prepare for tomorrow.' where task_id='00000000-0000-4000-8000-000000000094';
+select is((select count(*)::integer from realtime.messages m join public.runs r
+  on m.topic = 'chat-progress:' || r.id::text
+  where r.task_id='00000000-0000-4000-8000-000000000094'
+    and m.extension='broadcast' and m.event='finished' and m.private and m.payload - 'id' = '{}'::jsonb),
+  1,'Completion privately signals the run without sending the answer');
 set local role authenticated;
 select public.send_chat_message('00000000-0000-4000-8000-000000000093','00000000-0000-4000-8000-000000000095','Tell me more');
 select ok((select instructions like '%Prepare for tomorrow.%' from public.tasks where id='00000000-0000-4000-8000-000000000095'),'Follow-up includes previous answer');

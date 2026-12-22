@@ -286,11 +286,12 @@ Software tasks can edit repositories and use GitHub from the configured
 workspace today. Structured `branch`, `commit`, `pull_request`, and `check`
 artifacts remain future work; current tasks return those details in Markdown.
 
-### Optional warm Codex chat
+### Warm Codex chat
 
-Set `RELAY_CODEX_WARM_CHAT=on` in the worker environment and restart the worker
-to try a persistent local Codex app server over stdio. The default is off.
-Review the service account's Codex configuration, rules, hooks and plugins first.
+The Codex worker uses a persistent local Codex app server over stdio by default
+for low-effort text chats. No environment change is needed. Set
+`RELAY_CODEX_WARM_CHAT=off` and restart the worker to opt out.
+Review the service account's Codex configuration, rules, hooks and plugins.
 The experimental app server can load local settings because it lacks the
 `exec` flags that ignore user configuration and rules. Use a trusted configuration.
 The worker checks the workspace, writable roots, sandbox mode, approval policy
@@ -305,7 +306,7 @@ setup for the next 60 seconds. A later eligible chat retries setup. After turn
 submission Relay never retries automatically through the CLI, since a tool may
 already have run. A turn failure or Codex update discards the server.
 
-Compare five identical greetings before and after enabling this option.
+Compare five identical greetings with warm mode against the CLI baseline.
 In the worker's `Chat latency` log, separate the cold start from runs with
 `codex.reused=true`. Compare median `runnerMs` and `totalMs`. Both paths log
 requested effort and Fast mode. The server path also records thread settings

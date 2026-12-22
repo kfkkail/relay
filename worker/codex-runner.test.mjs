@@ -353,6 +353,23 @@ if (process.argv.includes("--version")) {
 });
 
 describe("worker backend selection", () => {
+  it.each([
+    [undefined, true],
+    ["", true],
+    ["on", true],
+    ["off", false],
+    ["invalid", false],
+  ])("routes warm mode with RELAY_CODEX_WARM_CHAT=%s", (setting, enabled) => {
+    const runner = createTaskRunner(
+      { RELAY_WORKER_BACKEND: "codex", RELAY_CODEX_WARM_CHAT: setting },
+      { runCodex: (_, options) => options.warm },
+    );
+    const warm = runner.run("task", "Reply");
+    expect(Boolean(warm)).toBe(enabled);
+    expect(Boolean(runner.close)).toBe(enabled);
+    runner.close?.();
+  });
+
   it.each([undefined, ""])(
     "uses the CLI default when RELAY_CODEX_MODEL is %s",
     async (model) => {

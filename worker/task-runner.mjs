@@ -17,7 +17,9 @@ export function createTaskRunner(env = process.env, dependencies = {}) {
 
   if (backend === "codex") {
     const warm =
-      env.RELAY_CODEX_WARM_CHAT === "on" ? createWarmCodex() : undefined;
+      (env.RELAY_CODEX_WARM_CHAT || "on") === "on"
+        ? createWarmCodex()
+        : undefined;
     const runCodex = dependencies.runCodex || runWithCodex;
     return {
       backend,

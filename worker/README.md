@@ -289,7 +289,7 @@ artifacts remain future work; current tasks return those details in Markdown.
 ### Warm Codex chat
 
 The Codex worker uses a persistent local Codex app server over stdio by default
-for low-effort text chats. No environment change is needed. Set
+for text chats at every reasoning effort. No environment change is needed. Set
 `RELAY_CODEX_WARM_CHAT=off` and restart the worker to opt out.
 Review the service account's Codex configuration, rules, hooks and plugins.
 The experimental app server can load local settings because it lacks the
@@ -297,16 +297,21 @@ The experimental app server can load local settings because it lacks the
 The worker checks the workspace, writable roots, sandbox mode, approval policy
 and reviewer before sending the prompt.
 
-Only text chats classified as low effort (greetings and simple replies) use the
-warm server initially. The first eligible chat starts the server; each gets a
-new ephemeral thread and releases it on completion. Concurrent chats, images,
-other chats and non-chat tasks use the existing CLI. Startup or configuration
+The first text chat starts the server. Each chat gets a new ephemeral thread
+and releases it on completion. Greetings and simple replies request low effort.
+Ordinary follow-ups retain the configured reasoning effort. Both request Fast
+service, including on CLI fallback, which may increase usage. High-effort
+requests reuse the server without requesting Fast. Concurrent chats, images
+and non-chat tasks use the existing CLI. Startup or configuration
 failures fall back to the CLI within the remaining time budget and skip warm
 setup for the next 60 seconds. A later eligible chat retries setup. After turn
 submission Relay never retries automatically through the CLI, since a tool may
 already have run. A turn failure or Codex update discards the server.
 
-Compare five identical greetings with warm mode against the CLI baseline.
+Compare the same sequence of greetings and follow-ups with warm mode on and
+off. In the browser debug console, compare median `sendToFirstAnswerMs` for
+runs with answer text. This measures the first render containing result Markdown,
+which currently arrives with the completed reply. Progress updates do not count.
 In the worker's `Chat latency` log, separate the cold start from runs with
 `codex.reused=true`. Compare median `runnerMs` and `totalMs`. Both paths log
 requested effort and Fast mode. The server path also records thread settings

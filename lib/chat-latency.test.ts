@@ -13,6 +13,15 @@ it("measures a submitted turn once across refreshes using separate clocks", () =
     expect(
       takeChatTiming([{ id: "turn", runs: [{ status: "working" }] }]),
     ).toBeUndefined();
+    clock.mockReturnValue(180);
+    expect(
+      takeChatTiming([
+        {
+          id: "turn",
+          runs: [{ status: "working", result_markdown: "answer" }],
+        },
+      ]),
+    ).toBeUndefined();
     clock.mockReturnValue(200);
     noteChatFinished("turn");
     clock.mockReturnValue(240);
@@ -35,11 +44,14 @@ it("measures a submitted turn once across refreshes using separate clocks", () =
       queueMs: 20,
       executionMs: 150,
       notificationToRenderMs: 40,
+      sendToFirstAnswerMs: 170,
       sendToRenderMs: 230,
     });
     expect(takeChatTiming(turns)).toBeUndefined();
     startChatTiming("turn");
-    expect(takeChatTiming(turns)?.notificationToRenderMs).toBeUndefined();
+    const retry = takeChatTiming(turns);
+    expect(retry?.notificationToRenderMs).toBeUndefined();
+    expect(retry?.sendToFirstAnswerMs).toBeUndefined();
   } finally {
     clock.mockRestore();
   }

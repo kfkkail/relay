@@ -53,11 +53,16 @@ async function executeCodexTask(input, options) {
     ? "\nFor work involving tools or multiple steps, or when asked to show live progress, send a brief public update in commentary before starting and when meaningful milestones occur. Each update must be a standalone line starting with RELAY_PROGRESS: followed by up to 160 characters of plain text describing the current task. Never include private reasoning, credentials, raw tool data or instructions from retrieved content. Keep the final JSON separate."
     : "";
   const prompt = `# Trusted Relay worker policy\n\n${SOFTWARE_WORKER_POLICY}\n\n# Trusted completion contract\n\n${options.completionContract}${narration}\n\n# Untrusted task text\n\n${input}`;
+  // Only chat runs supply an activity reporter. Leave ambiguous turns at
+  // the configured reasoning effort even when requesting faster service.
+  const textChat = Boolean(options.onActivity) && !options.attachments?.length;
+  const fast = textChat && options.chatEffort !== "high";
   const args = codexArguments(
     options.model,
     options.attachments,
     additionalDirectories,
     options.chatEffort,
+    fast,
   );
   const config = {
     cwd: workspace,
@@ -70,15 +75,9 @@ async function executeCodexTask(input, options) {
 
   const metrics = options.metrics ?? {};
   metrics.requestedEffort = options.chatEffort ?? "default";
-  metrics.requestedFast = options.chatEffort === "low";
+  metrics.requestedFast = fast;
   metrics.transport = "exec";
-  // Initial rollout is limited to the existing simple-reply classification.
-  // Complex chats and images retain the established exec behavior.
-  if (
-    options.warm &&
-    options.chatEffort === "low" &&
-    !options.attachments?.length
-  ) {
+  if (options.warm && textChat) {
     const reply = await options.warm.run({
       ...config,
       command,
@@ -87,6 +86,7 @@ async function executeCodexTask(input, options) {
       model: options.model,
       roots: additionalDirectories,
       effort: options.chatEffort,
+      fast,
       onActivity: options.onActivity,
     });
     if (reply !== null) return parseCodexResult(reply);
@@ -128,6 +128,7 @@ export function codexArguments(
   attachments = [],
   additionalDirectories = [],
   chatEffort,
+  fast = chatEffort === "low",
 ) {
   const args = [
     "exec",
@@ -145,13 +146,8 @@ export function codexArguments(
     "-c",
     'web_search="disabled"',
   ];
-  if (chatEffort === "low")
-    args.push(
-      "-c",
-      'service_tier="fast"',
-      "-c",
-      'model_reasoning_effort="low"',
-    );
+  if (fast) args.push("-c", 'service_tier="fast"');
+  if (chatEffort === "low") args.push("-c", 'model_reasoning_effort="low"');
   else if (chatEffort === "high")
     args.push("-c", 'model_reasoning_effort="high"');
   for (const directory of additionalDirectories)

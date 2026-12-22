@@ -68,6 +68,32 @@ async function executeCodexTask(input, options) {
   if (!options.onActivity)
     return parseCodexResult(await execute(command, args, prompt, config));
 
+  const metrics = options.metrics ?? {};
+  metrics.requestedEffort = options.chatEffort ?? "default";
+  metrics.requestedFast = options.chatEffort === "low";
+  metrics.transport = "exec";
+  // Initial rollout is limited to the existing simple-reply classification.
+  // Complex chats and images retain the established exec behavior.
+  if (
+    options.warm &&
+    options.chatEffort === "low" &&
+    !options.attachments?.length
+  ) {
+    const reply = await options.warm.run({
+      ...config,
+      command,
+      prompt,
+      metrics,
+      model: options.model,
+      roots: additionalDirectories,
+      effort: options.chatEffort,
+      onActivity: options.onActivity,
+    });
+    if (reply !== null) return parseCodexResult(reply);
+    config.timeoutMs -= metrics.fallbackMs ?? 0;
+    if (config.timeoutMs <= 0) throw new Error("Codex setup timed out.");
+  }
+
   // Keep the final reply separate from the unbounded JSONL activity stream.
   const scratch = join(workspace, ".relay");
   await mkdir(scratch, { recursive: true, mode: 0o700 });
@@ -120,7 +146,12 @@ export function codexArguments(
     'web_search="disabled"',
   ];
   if (chatEffort === "low")
-    args.push("-c", 'service_tier="fast"', "-c", 'model_reasoning_effort="low"');
+    args.push(
+      "-c",
+      'service_tier="fast"',
+      "-c",
+      'model_reasoning_effort="low"',
+    );
   else if (chatEffort === "high")
     args.push("-c", 'model_reasoning_effort="high"');
   for (const directory of additionalDirectories)

@@ -1,3 +1,4 @@
+import { createWarmCodex } from "./warm-codex.mjs";
 import OpenAI from "openai";
 import { readFile } from "node:fs/promises";
 import { runWithCodex } from "./codex-runner.mjs";
@@ -15,9 +16,14 @@ export function createTaskRunner(env = process.env, dependencies = {}) {
   const backend = (env.RELAY_WORKER_BACKEND || "openai").toLowerCase();
 
   if (backend === "codex") {
+    const warm =
+      (env.RELAY_CODEX_WARM_CHAT || "on") === "on"
+        ? createWarmCodex()
+        : undefined;
     const runCodex = dependencies.runCodex || runWithCodex;
     return {
       backend,
+      close: warm?.close,
       run(input, completionContract) {
         const payload = normalizeInput(input);
         return runCodex(payload.text, {
@@ -28,6 +34,8 @@ export function createTaskRunner(env = process.env, dependencies = {}) {
           additionalDirectories:
             env.RELAY_CODEX_ADDITIONAL_WRITABLE_DIRS || undefined,
           env,
+          warm,
+          metrics: payload.metrics,
           attachments: payload.attachments,
           onActivity: payload.onActivity,
           chatEffort: chatEffort(payload.chatInstructions, payload.attachments),

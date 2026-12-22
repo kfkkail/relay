@@ -61,12 +61,23 @@ function setup(fault, now) {
     roots: [],
     timeoutMs: 1000,
     effort: "low",
+    fast: true,
     prompt: "private",
     onActivity: vi.fn(),
     metrics: {},
   };
   return { client, requests, launch, options };
 }
+
+it("requests Fast without overriding the default reasoning effort", async () => {
+  const { client, requests, options } = setup();
+  expect(await client.run({ ...options, effort: undefined })).toBe("reply 1");
+  const { params } = requests.find((r) => r.method === "thread/start");
+  expect(params.serviceTier).toBe("fast");
+  expect(params.config).not.toHaveProperty("model_reasoning_effort");
+  expect(options.metrics.fast).toBe(true);
+  client.close();
+});
 
 it("reuses the process with isolated ephemeral threads and reports the negotiated settings", async () => {
   const { client, requests, launch, options } = setup();
@@ -80,9 +91,9 @@ it("reuses the process with isolated ephemeral threads and reports the negotiate
   });
   expect(options.onActivity).toHaveBeenCalledWith("working", "Checking");
   const metrics = {};
-  expect(await client.run({ ...options, effort: "high", metrics })).toBe(
-    "reply 2",
-  );
+  expect(
+    await client.run({ ...options, effort: "high", fast: false, metrics }),
+  ).toBe("reply 2");
   expect(metrics).toMatchObject({
     fast: false,
     effectiveEffort: "high",
@@ -114,7 +125,9 @@ it("backs off after setup failure and logs only fixed diagnostic codes", async (
   const { client, launch, options } = setup("setup-error", () => time);
   expect(await client.run(options)).toBeNull();
   expect(options.metrics.fallbackReason).toBe("thread-start");
-  expect(JSON.stringify(options.metrics)).not.toContain("private token or path");
+  expect(JSON.stringify(options.metrics)).not.toContain(
+    "private token or path",
+  );
   time = 59_999;
   const skipped = {};
   expect(await client.run({ ...options, metrics: skipped })).toBeNull();

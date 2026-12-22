@@ -10,9 +10,15 @@ export async function POST(
   try {
     const { runId } = await params;
     const { supabase, worker } = await requireWorker(request);
-    const body = request.body ? await request.json().catch(() => null) : null;
-    const progress = readProgress(body?.progress);
-    if (request.body && !progress) throw new ApiError("Invalid progress.");
+    // A zero-byte POST can arrive as a non-null ReadableStream.
+    const raw = await request.text();
+    let progress;
+    try {
+      if (raw) progress = readProgress(JSON.parse(raw)?.progress);
+    } catch {
+      throw new ApiError("Invalid progress.");
+    }
+    if (raw && !progress) throw new ApiError("Invalid progress.");
     const { data: run, error } = await supabase
       .from("runs")
       .update({

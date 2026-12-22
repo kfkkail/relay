@@ -43,6 +43,7 @@ export function createWarmCodex(launch = spawn, now = () => performance.now()) {
       model,
       roots,
       effort,
+      fast,
       prompt,
       onActivity,
       metrics,
@@ -62,10 +63,13 @@ export function createWarmCodex(launch = spawn, now = () => performance.now()) {
       metrics.reused = Boolean(server);
       server ??= connect(launch, command, cwd, env, key);
       const client = server;
-      timer = setTimeout(() => {
-        timedOut = true;
-        client.stop();
-      }, Math.min(15000, timeoutMs));
+      timer = setTimeout(
+        () => {
+          timedOut = true;
+          client.stop();
+        },
+        Math.min(15000, timeoutMs),
+      );
       if (!metrics.reused) {
         stage = "initialize";
         await client.request("initialize", {
@@ -82,7 +86,7 @@ export function createWarmCodex(launch = spawn, now = () => performance.now()) {
         sandbox: "workspace-write",
         approvalPolicy: "on-request",
         approvalsReviewer: "auto_review",
-        serviceTier: effort === "low" ? "fast" : undefined,
+        serviceTier: fast ? "fast" : undefined,
         config: {
           "sandbox_workspace_write.writable_roots": roots,
           ...(effort ? { model_reasoning_effort: effort } : {}),
@@ -109,7 +113,7 @@ export function createWarmCodex(launch = spawn, now = () => performance.now()) {
         result.approvalsReviewer !== "auto_review" ||
         (model && model !== result.model) ||
         (effort && effort !== reasoningEffort) ||
-        (effort === "low" && !["fast", "priority"].includes(serviceTier))
+        (fast && !["fast", "priority"].includes(serviceTier))
       ) {
         throw new Error("Unexpected Codex thread configuration.");
       }

@@ -20,19 +20,20 @@ afterEach(async () => {
 });
 
 describe("native Codex runner", () => {
-  it("only routes low-effort text chats to the warm server", async () => {
+  it("routes text chats at every effort to the warm server", async () => {
     const command = await makeExecutable(`#!/usr/bin/env node
 import("node:fs").then((fs) => {
   fs.readFileSync(0, "utf8");
+  if (process.argv.includes("--image") === process.argv.includes('service_tier="fast"')) process.exit(1);
   const file = process.argv[process.argv.indexOf("--output-last-message")+1];
   fs.writeFileSync(file, JSON.stringify({resultMarkdown:"exec",documents:[]}));
 });
 `);
     const workspace = await makeDirectory("relay-warm-routing-");
-    let calls = 0;
+    const requests = [];
     const warm = {
-      async run({ metrics }) {
-        calls++;
+      async run({ metrics, effort, fast }) {
+        requests.push({ effort, fast });
         metrics.transport = "app-server";
         return JSON.stringify({ resultMarkdown: "warm", documents: [] });
       },
@@ -49,9 +50,18 @@ import("node:fs").then((fs) => {
       await runWithCodex("task", { ...options, chatEffort: "low", metrics }),
     ).toMatchObject({ resultMarkdown: "warm" });
     expect(metrics.transport).toBe("app-server");
+    for (const chatEffort of ["high", undefined]) {
+      expect(
+        await runWithCodex("task", { ...options, chatEffort }),
+      ).toMatchObject({ resultMarkdown: "warm" });
+    }
+    expect(requests).toEqual([
+      { effort: "low", fast: true },
+      { effort: "high", fast: false },
+      { effort: undefined, fast: true },
+    ]);
     for (const extra of [
-      { chatEffort: "high" },
-      { chatEffort: undefined },
+      { warm: { run: async () => null } },
       { chatEffort: "low", attachments: [{ path: "/tmp/image.png" }] },
     ]) {
       const metrics = {};
@@ -60,7 +70,7 @@ import("node:fs").then((fs) => {
       ).toMatchObject({ resultMarkdown: "exec" });
       expect(metrics.transport).toBe("exec");
     }
-    expect(calls).toBe(1);
+    expect(requests).toHaveLength(3);
   }, 15000);
 
   it("separates chat activity from the final reply and ignores private events", async () => {
@@ -575,7 +585,7 @@ describe("chat reasoning", () => {
       "contract",
     );
   }
-  it("uses Fast and low only for simple replies", () => {
+  it("uses low effort for simple replies", () => {
     for (const message of [
       "Hello!",
       'Reply with "Hello, Kail!" without using any tools or accessing files.',
@@ -595,7 +605,7 @@ describe("chat reasoning", () => {
       expect(flags).not.toContain('service_tier="fast"');
     }
   });
-  it("preserves defaults for follow-ups and ordinary tasks", () => {
+  it("preserves default reasoning for follow-ups and ordinary tasks", () => {
     expect(args("Do that")).toEqual(codexArguments());
     expect(runner.run("hello", "contract")).toEqual(codexArguments());
   });

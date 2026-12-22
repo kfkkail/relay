@@ -20,6 +20,49 @@ afterEach(async () => {
 });
 
 describe("native Codex runner", () => {
+  it("only routes low-effort text chats to the warm server", async () => {
+    const command = await makeExecutable(`#!/usr/bin/env node
+import("node:fs").then((fs) => {
+  fs.readFileSync(0, "utf8");
+  const file = process.argv[process.argv.indexOf("--output-last-message")+1];
+  fs.writeFileSync(file, JSON.stringify({resultMarkdown:"exec",documents:[]}));
+});
+`);
+    const workspace = await makeDirectory("relay-warm-routing-");
+    let calls = 0;
+    const warm = {
+      async run({ metrics }) {
+        calls++;
+        metrics.transport = "app-server";
+        return JSON.stringify({ resultMarkdown: "warm", documents: [] });
+      },
+    };
+    const options = {
+      command,
+      workspace,
+      completionContract: "Reply",
+      onActivity: () => {},
+      warm,
+    };
+    const metrics = {};
+    expect(
+      await runWithCodex("task", { ...options, chatEffort: "low", metrics }),
+    ).toMatchObject({ resultMarkdown: "warm" });
+    expect(metrics.transport).toBe("app-server");
+    for (const extra of [
+      { chatEffort: "high" },
+      { chatEffort: undefined },
+      { chatEffort: "low", attachments: [{ path: "/tmp/image.png" }] },
+    ]) {
+      const metrics = {};
+      expect(
+        await runWithCodex("task", { ...options, ...extra, metrics }),
+      ).toMatchObject({ resultMarkdown: "exec" });
+      expect(metrics.transport).toBe("exec");
+    }
+    expect(calls).toBe(1);
+  }, 15000);
+
   it("separates chat activity from the final reply and ignores private events", async () => {
     const command = await makeExecutable(`#!/usr/bin/env node
 import("node:fs").then((fs) => {

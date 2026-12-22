@@ -72,7 +72,13 @@ async function executeCodexTask(input, options) {
   metrics.requestedEffort = options.chatEffort ?? "default";
   metrics.requestedFast = options.chatEffort === "low";
   metrics.transport = "exec";
-  if (options.warm && !options.attachments?.length) {
+  // Initial rollout is limited to the existing simple-reply classification.
+  // Complex chats and images retain the established exec behavior.
+  if (
+    options.warm &&
+    options.chatEffort === "low" &&
+    !options.attachments?.length
+  ) {
     const reply = await options.warm.run({
       ...config,
       command,

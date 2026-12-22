@@ -296,12 +296,14 @@ The experimental app server can load local settings because it lacks the
 The worker checks the workspace, writable roots, sandbox mode, approval policy
 and reviewer before sending the prompt.
 
-The first text chat starts the server. Each chat gets a new ephemeral thread
-and releases it on completion. Concurrent chats, images and non-chat tasks use
-the existing CLI. Startup or configuration failures can fall back to the CLI
-within the remaining time budget. After turn submission Relay never retries
-automatically through the CLI, since a tool may already have run. The next
-chat starts a fresh server after a failure or Codex update.
+Only text chats classified as low effort (greetings and simple replies) use the
+warm server initially. The first eligible chat starts the server; each gets a
+new ephemeral thread and releases it on completion. Concurrent chats, images,
+other chats and non-chat tasks use the existing CLI. Startup or configuration
+failures fall back to the CLI within the remaining time budget and skip warm
+setup for the next 60 seconds. A later eligible chat retries setup. After turn
+submission Relay never retries automatically through the CLI, since a tool may
+already have run. A turn failure or Codex update discards the server.
 
 Compare five identical greetings before and after enabling this option.
 In the worker's `Chat latency` log, separate the cold start from runs with
@@ -309,6 +311,11 @@ In the worker's `Chat latency` log, separate the cold start from runs with
 requested effort and Fast mode. The server path also records thread settings
 (`effectiveEffort`, `fast`), setup durations (`readyMs`, `threadMs`), elapsed
 time to the first agent text delta including commentary (`firstTextMs`, when
-available), and `turnMs`. A setup fallback records `fallbackMs` with
-`transport=exec`. These timings exclude queue and browser rendering time.
+available), and `turnMs`. A setup fallback records `fallbackMs` and a fixed
+`fallbackReason` (e.g. `initialize`, `thread-start`, `thread-config` or
+`setup-timeout`) with `transport=exec`. Skipped warm attempts record
+`warmSkipped=busy` or `warmSkipped=cooldown`. Post-submission failures record
+`warmFailureReason`; a failed unsubscribe records `warmCleanupFailed=true`
+without dropping a completed reply. These codes contain no raw RPC errors,
+stderr, task text or paths. Timings exclude queue and browser rendering time.
 Set the option back to `off` and restart to revert.

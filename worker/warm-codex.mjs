@@ -9,17 +9,31 @@ const itemTypes = new Map([
   ["webSearch", "web_search"],
 ]);
 
+const SETUP_COOLDOWN_MS = 60_000;
+
 // One server per worker. Concurrent chats use exec so a timeout can safely
 // terminate the entire server without interrupting another run.
-export function createWarmCodex(launch = spawn) {
+export function createWarmCodex(launch = spawn, now = () => performance.now()) {
   let server;
   let busy = false;
-  function close() {
+  let retryAt = 0;
+  function discard() {
     server?.stop();
     server = undefined;
   }
+  function close() {
+    discard();
+    retryAt = 0;
+  }
   async function run(options) {
-    if (busy) return null;
+    if (busy) {
+      options.metrics.warmSkipped = "busy";
+      return null;
+    }
+    if (now() < retryAt) {
+      options.metrics.warmSkipped = "cooldown";
+      return null;
+    }
     busy = true;
     const {
       command,
@@ -38,20 +52,29 @@ export function createWarmCodex(launch = spawn) {
     const consume = activityReader(onActivity);
     let submitted = false;
     let timer;
+    // Only fixed codes enter latency logs; RPC errors, stderr and paths may
+    // contain secrets or task content.
+    let stage = "launch";
+    let timedOut = false;
     try {
       const key = JSON.stringify([command, cwd, roots]);
-      if (server?.dead || server?.key !== key) close();
+      if (server?.dead || server?.key !== key) discard();
       metrics.reused = Boolean(server);
       server ??= connect(launch, command, cwd, env, key);
       const client = server;
-      timer = setTimeout(() => client.stop(), Math.min(15000, timeoutMs));
+      timer = setTimeout(() => {
+        timedOut = true;
+        client.stop();
+      }, Math.min(15000, timeoutMs));
       if (!metrics.reused) {
+        stage = "initialize";
         await client.request("initialize", {
           clientInfo: { name: "relay", version: "1" },
         });
         client.send({ method: "initialized" });
       }
       metrics.readyMs = elapsed();
+      stage = "thread-start";
       const result = await client.request("thread/start", {
         cwd,
         model,
@@ -65,6 +88,7 @@ export function createWarmCodex(launch = spawn) {
           ...(effort ? { model_reasoning_effort: effort } : {}),
         },
       });
+      stage = "thread-config";
       const {
         thread: { id: threadId },
         sandbox,
@@ -100,8 +124,14 @@ export function createWarmCodex(launch = spawn) {
         : "default";
       metrics.fast = ["fast", "priority"].includes(serviceTier);
       clearTimeout(timer);
-      if (elapsed() >= timeoutMs) throw new Error("Setup timed out.");
-      timer = setTimeout(() => client.stop(), timeoutMs - elapsed());
+      if (elapsed() >= timeoutMs) {
+        timedOut = true;
+        throw new Error("Setup timed out.");
+      }
+      timer = setTimeout(() => {
+        timedOut = true;
+        client.stop();
+      }, timeoutMs - elapsed());
       let reply;
       const completed = new Promise((resolve) => {
         client.notify = ({ method, params }) => {
@@ -132,13 +162,16 @@ export function createWarmCodex(launch = spawn) {
       // From this point even a lost acknowledgement may mean tools have run.
       submitted = true;
       metrics.transport = "app-server";
+      stage = "turn-start";
       await client.request("turn/start", {
         threadId,
         input: [{ type: "text", text: prompt, text_elements: [] }],
       });
+      stage = "turn-completion";
       const status = await client.wait(completed);
       client.notify = undefined;
       metrics.turnMs = elapsed() - metrics.readyMs - metrics.threadMs;
+      stage = "turn-result";
       if (
         status !== "completed" ||
         typeof reply !== "string" ||
@@ -154,17 +187,25 @@ export function createWarmCodex(launch = spawn) {
       );
       try {
         const result = await client.request("thread/unsubscribe", { threadId });
-        if (result.status !== "unsubscribed") close();
+        if (result.status !== "unsubscribed") {
+          metrics.warmCleanupFailed = true;
+          discard();
+        }
       } catch {
-        close();
+        metrics.warmCleanupFailed = true;
+        discard();
       }
       return reply.trim();
     } catch {
-      close();
-      if (submitted)
+      discard();
+      if (submitted) {
+        metrics.warmFailureReason = timedOut ? "turn-timeout" : stage;
         throw new Error(
           "Codex app server turn failed or timed out. Check task effects before retrying.",
         );
+      }
+      retryAt = now() + SETUP_COOLDOWN_MS;
+      metrics.fallbackReason = timedOut ? "setup-timeout" : stage;
       metrics.fallbackMs = elapsed();
       return null;
     } finally {

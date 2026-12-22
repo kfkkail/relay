@@ -3,7 +3,7 @@ import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { createWarmCodex } from "./warm-codex.mjs";
 
-function setup(fault) {
+function setup(fault, now) {
   const requests = [];
   let count = 0;
   const launch = vi.fn(() => {
@@ -20,6 +20,9 @@ function setup(fault) {
       if (!id) return;
       const respond = (result) => emit({ id, result });
       if (method === "thread/start") {
+        if (fault === "setup-hang") return;
+        if (fault === "setup-error")
+          return emit({ id, error: { message: "private token or path" } });
         respond({
           ...params,
           thread: { id: String(++count) },
@@ -52,7 +55,7 @@ function setup(fault) {
     });
     return child;
   });
-  const client = createWarmCodex(launch);
+  const client = createWarmCodex(launch, now);
   const options = {
     cwd: process.cwd(),
     roots: [],
@@ -103,11 +106,36 @@ it("reuses the process with isolated ephemeral threads and reports the negotiate
 it("allows fallback before submission if sandbox roots differ", async () => {
   const { client, requests, options } = setup("roots");
   expect(await client.run(options)).toBeNull();
+  expect(options.metrics.fallbackReason).toBe("thread-config");
   expect(requests.some((r) => r.method === "turn/start")).toBe(false);
+});
+it("backs off after setup failure and logs only fixed diagnostic codes", async () => {
+  let time = 0;
+  const { client, launch, options } = setup("setup-error", () => time);
+  expect(await client.run(options)).toBeNull();
+  expect(options.metrics.fallbackReason).toBe("thread-start");
+  expect(JSON.stringify(options.metrics)).not.toContain("private token or path");
+  time = 59_999;
+  const skipped = {};
+  expect(await client.run({ ...options, metrics: skipped })).toBeNull();
+  expect(skipped).toEqual({ warmSkipped: "cooldown" });
+  expect(launch).toHaveBeenCalledTimes(1);
+  time = 60_000;
+  expect(await client.run({ ...options, metrics: {} })).toBeNull();
+  expect(launch).toHaveBeenCalledTimes(2);
+  client.close();
+  expect(await client.run({ ...options, metrics: {} })).toBeNull();
+  expect(launch).toHaveBeenCalledTimes(3);
+});
+it("distinguishes a setup timeout from a failed RPC", async () => {
+  const { client, options } = setup("setup-hang");
+  expect(await client.run({ ...options, timeoutMs: 20 })).toBeNull();
+  expect(options.metrics.fallbackReason).toBe("setup-timeout");
 });
 it("never replays a lost turn and restarts on the next chat", async () => {
   const { client, launch, options } = setup("exit");
   await expect(client.run(options)).rejects.toThrow("Check task effects");
+  expect(options.metrics.warmFailureReason).toBe("turn-start");
   expect(launch).toHaveBeenCalledTimes(1);
   expect(await client.run({ ...options, metrics: {} })).toBe("reply 2");
   expect(launch).toHaveBeenCalledTimes(2);
@@ -116,5 +144,6 @@ it("never replays a lost turn and restarts on the next chat", async () => {
 it("terminates a hung turn", async () => {
   const { client, launch, options } = setup("hang");
   await expect(client.run(options)).rejects.toThrow("timed out");
+  expect(options.metrics.warmFailureReason).toBe("turn-timeout");
   expect(launch.mock.results[0].value.kill).toHaveBeenCalled();
 });

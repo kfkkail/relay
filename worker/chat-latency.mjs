@@ -6,6 +6,7 @@ export function createChatLatency(
   const claimedAt = now();
   let runnerStart;
   let runnerEnd;
+  const codex = {};
   let finished = false;
 
   function endRunner() {
@@ -13,6 +14,7 @@ export function createChatLatency(
   }
 
   return {
+    codex,
     startRunner() {
       runnerStart = now();
     },
@@ -24,6 +26,7 @@ export function createChatLatency(
       log("Chat latency", {
         runId,
         outcome,
+        ...(codex.transport ? { codex } : {}),
         totalMs: Math.round(end - claimedAt),
         ...(runnerStart !== undefined && runnerEnd !== undefined
           ? { runnerMs: Math.round(runnerEnd - runnerStart) }

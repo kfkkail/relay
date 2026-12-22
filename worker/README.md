@@ -285,3 +285,30 @@ All endpoints use `Authorization: Bearer <worker token>`.
 Software tasks can edit repositories and use GitHub from the configured
 workspace today. Structured `branch`, `commit`, `pull_request`, and `check`
 artifacts remain future work; current tasks return those details in Markdown.
+
+### Optional warm Codex chat
+
+Set `RELAY_CODEX_WARM_CHAT=on` in the worker environment and restart the worker
+to try a persistent local Codex app server over stdio. The default is off.
+Review the service account's Codex configuration, rules, hooks and plugins first.
+The experimental app server can load local settings because it lacks the
+`exec` flags that ignore user configuration and rules. Use a trusted configuration.
+The worker checks the workspace, writable roots, sandbox mode, approval policy
+and reviewer before sending the prompt.
+
+The first text chat starts the server. Each chat gets a new ephemeral thread
+and releases it on completion. Concurrent chats, images and non-chat tasks use
+the existing CLI. Startup or configuration failures can fall back to the CLI
+within the remaining time budget. After turn submission Relay never retries
+automatically through the CLI, since a tool may already have run. The next
+chat starts a fresh server after a failure or Codex update.
+
+Compare five identical greetings before and after enabling this option.
+In the worker's `Chat latency` log, separate the cold start from runs with
+`codex.reused=true`. Compare median `runnerMs` and `totalMs`. Both paths log
+requested effort and Fast mode. The server path also records thread settings
+(`effectiveEffort`, `fast`), setup durations (`readyMs`, `threadMs`), elapsed
+time to the first agent text delta including commentary (`firstTextMs`, when
+available), and `turnMs`. A setup fallback records `fallbackMs` with
+`transport=exec`. These timings exclude queue and browser rendering time.
+Set the option back to `off` and restart to revert.

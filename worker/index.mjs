@@ -90,6 +90,7 @@ while (!stopping) {
     const update = await checkForUpdate();
     if (update.status === "updated") {
       console.log(`Worker updated to ${update.revision}; restarting`);
+      taskRunner.close?.();
       process.exit(0);
     }
     if (["dirty", "diverged", "error"].includes(update.status)) {
@@ -102,6 +103,7 @@ while (!stopping) {
     const codexUpdate = await checkForCodexUpdate({
       activeRuns: activeRuns.size,
     });
+    if (codexUpdate.status === "updated") taskRunner.close?.();
     if (["updated", "current"].includes(codexUpdate.status))
       console.log(
         `Codex update check: ${codexUpdate.status} (${codexUpdate.version})`,
@@ -126,6 +128,7 @@ while (!stopping) {
 }
 
 await Promise.allSettled([wakeListener, ...activeRuns]);
+taskRunner.close?.();
 console.log("Relay worker stopped");
 
 async function processClaimedRun(claimed) {
@@ -214,6 +217,7 @@ async function processClaimedRun(claimed) {
         text: input + attachmentNote,
         attachments: localAttachments,
         onActivity: progress?.report,
+        metrics: latency?.codex,
         chatInstructions:
           task.conversation && !run.feedback ? task.instructions : undefined,
       },

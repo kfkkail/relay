@@ -286,6 +286,17 @@ Software tasks can edit repositories and use GitHub from the configured
 workspace today. Structured `branch`, `commit`, `pull_request`, and `check`
 artifacts remain future work; current tasks return those details in Markdown.
 
+### Codex tool suggestions
+
+Relay passes `-c features.tool_suggest=false` to both the warm app server and
+`codex exec` by default. This skips suggestions for additional tools. With
+Codex 0.179.0 it avoids repeatedly reading a large remote plugin catalog
+during turns. Connected tools, Google Calendar and shell access remain enabled.
+
+To restore the previous behavior, set `RELAY_CODEX_TOOL_SUGGEST=on` in the
+worker environment and restart the worker. This omits the override so Codex
+uses its own settings. Remove the variable and restart to reapply Relay's default.
+
 ### Warm Codex chat
 
 The Codex worker uses a persistent local Codex app server over stdio by default

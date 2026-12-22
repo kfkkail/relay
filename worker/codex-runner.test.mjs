@@ -106,6 +106,7 @@ fs.writeFileSync(file, JSON.stringify({resultMarkdown:"Done",documents:[]}));
     const args = codexArguments("gpt-example");
 
     expect(args).toContain("--ephemeral");
+    expect(args).toContain("features.tool_suggest=false");
     expect(args).toContain("--ignore-user-config");
     expect(args).toContain("--ignore-rules");
     expect(args).toContain(
@@ -119,6 +120,23 @@ fs.writeFileSync(file, JSON.stringify({resultMarkdown:"Done",documents:[]}));
     expect(args).not.toContain("danger-full-access");
     expect(args).toContain("--model");
     expect(args.at(-1)).toBe("-");
+  });
+
+  it("can restore Codex tool suggestion defaults for exec", async () => {
+    const command = await makeExecutable(`#!/usr/bin/env node
+process.stdout.write(JSON.stringify({resultMarkdown: JSON.stringify(process.argv.slice(2)), documents: []}));
+`);
+    const result = await runWithCodex("task", {
+      command,
+      env: { ...process.env, RELAY_CODEX_TOOL_SUGGEST: "on" },
+      completionContract: "Return a report.",
+      workspace: await makeDirectory("relay-workspace-test-"),
+    });
+    const args = JSON.parse(result.resultMarkdown);
+    expect(args.join(" ")).not.toContain("features.tool_suggest");
+    expect(args).toContain(
+      'plugins."google-calendar@openai-curated".enabled=true',
+    );
   });
 
   it("passes attached images to the Codex CLI", () => {

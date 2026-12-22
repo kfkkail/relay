@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { codexConfigArgs } from "./codex-config.mjs";
 import { activityReader } from "./chat-progress.mjs";
 
 const itemTypes = new Map([
@@ -58,10 +59,11 @@ export function createWarmCodex(launch = spawn, now = () => performance.now()) {
     let stage = "launch";
     let timedOut = false;
     try {
-      const key = JSON.stringify([command, cwd, roots]);
+      const configArgs = codexConfigArgs(env);
+      const key = JSON.stringify([command, cwd, roots, configArgs]);
       if (server?.dead || server?.key !== key) discard();
       metrics.reused = Boolean(server);
-      server ??= connect(launch, command, cwd, env, key);
+      server ??= connect(launch, command, cwd, env, key, configArgs);
       const client = server;
       timer = setTimeout(
         () => {
@@ -220,21 +222,12 @@ export function createWarmCodex(launch = spawn, now = () => performance.now()) {
   return { run, close };
 }
 
-function connect(launch, command, cwd, env, key) {
-  const child = launch(
-    command,
-    [
-      "app-server",
-      "--stdio",
-      "-c",
-      "sandbox_workspace_write.network_access=true",
-      "-c",
-      'web_search="disabled"',
-      "-c",
-      'plugins."google-calendar@openai-curated".enabled=true',
-    ],
-    { cwd, env, stdio: ["pipe", "pipe", "ignore"] },
-  );
+function connect(launch, command, cwd, env, key, configArgs) {
+  const child = launch(command, ["app-server", "--stdio", ...configArgs], {
+    cwd,
+    env,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
   let sequence = 0;
   let pending;
   let disconnect;

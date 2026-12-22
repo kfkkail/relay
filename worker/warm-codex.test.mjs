@@ -114,6 +114,26 @@ it("reuses the process with isolated ephemeral threads and reports the negotiate
   client.close();
   expect(launch.mock.results[0].value.kill).toHaveBeenCalled();
 });
+it("restarts the server when rolling back the tool suggestion override", async () => {
+  const { client, launch, options } = setup();
+  await client.run(options);
+  const args = launch.mock.calls[0][1];
+  expect(args).toContain("features.tool_suggest=false");
+  expect(args).toContain(
+    'plugins."google-calendar@openai-curated".enabled=true',
+  );
+  await client.run({
+    ...options,
+    env: { RELAY_CODEX_TOOL_SUGGEST: "on" },
+    metrics: {},
+  });
+  expect(launch.mock.results[0].value.kill).toHaveBeenCalled();
+  expect(launch.mock.calls[1][1].join(" ")).not.toContain(
+    "features.tool_suggest",
+  );
+  client.close();
+});
+
 it("allows fallback before submission if sandbox roots differ", async () => {
   const { client, requests, options } = setup("roots");
   expect(await client.run(options)).toBeNull();

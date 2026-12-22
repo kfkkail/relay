@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { codexConfigArgs } from "./codex-config.mjs";
 import { activityReader } from "./chat-progress.mjs";
 import { mkdir, mkdtemp, readFile, rm, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
@@ -63,6 +64,7 @@ async function executeCodexTask(input, options) {
     additionalDirectories,
     options.chatEffort,
     fast,
+    environment,
   );
   const config = {
     cwd: workspace,
@@ -129,6 +131,7 @@ export function codexArguments(
   additionalDirectories = [],
   chatEffort,
   fast = chatEffort === "low",
+  env,
 ) {
   const args = [
     "exec",
@@ -136,15 +139,10 @@ export function codexArguments(
     "--skip-git-repo-check",
     "--ignore-user-config",
     "--ignore-rules",
-    "-c",
-    'plugins."google-calendar@openai-curated".enabled=true',
     "--color",
     "never",
     "--approve-for-me",
-    "-c",
-    "sandbox_workspace_write.network_access=true",
-    "-c",
-    'web_search="disabled"',
+    ...codexConfigArgs(env),
   ];
   if (fast) args.push("-c", 'service_tier="fast"');
   if (chatEffort === "low") args.push("-c", 'model_reasoning_effort="low"');

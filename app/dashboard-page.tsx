@@ -3,14 +3,14 @@ import { Dashboard } from "@/components/dashboard";
 import { SetupPanel } from "@/components/setup-panel";
 import { SignIn } from "@/components/sign-in";
 import { hasPublicSupabaseConfig } from "@/lib/env";
-import type { MyWorkFilter } from "@/lib/routing";
+import type { MyWorkFilter, TaskFilter } from "@/lib/routing";
 import { createClient } from "@/lib/supabase/server";
 import { TASK_SELECT } from "@/lib/task-select";
-import type { OwnerAction, Task, TaskStatus, Worker } from "@/lib/types";
+import type { OwnerAction, Task, Worker } from "@/lib/types";
 
 export async function DashboardPage({
   area,
-  taskFilter = "ready",
+  taskFilter = "active",
   myWorkFilter = "active",
   taskId,
   actionId,
@@ -18,7 +18,7 @@ export async function DashboardPage({
   createTaskForActionId,
 }: {
   area: "tasks" | "my-work";
-  taskFilter?: TaskStatus;
+  taskFilter?: TaskFilter;
   myWorkFilter?: MyWorkFilter;
   taskId?: string;
   actionId?: string;
@@ -41,6 +41,7 @@ export async function DashboardPage({
       supabase
         .from("tasks")
         .select(TASK_SELECT)
+        .eq("user_id", user.id)
         .is("conversation_id", null)
         .order("updated_at", { ascending: false })
         .order("attempt", { referencedTable: "runs", ascending: false }),

@@ -6,7 +6,7 @@ import { deliverableConflict, parseDeliverable } from "@/lib/deliverables";
 
 export async function GET() {
   try {
-    const { supabase } = await requireUser();
+    const { supabase, user } = await requireUser();
     const { error: expiryError } = await supabase.rpc(
       "expire_stale_agent_runs",
     );
@@ -14,11 +14,15 @@ export async function GET() {
     const { data, error } = await supabase
       .from("tasks")
       .select(TASK_SELECT)
+      .eq("user_id", user.id)
       .is("conversation_id", null)
       .order("updated_at", { ascending: false })
       .order("attempt", { referencedTable: "runs", ascending: false });
     if (error) throw error;
-    return NextResponse.json({ tasks: data ?? [] });
+    return NextResponse.json(
+      { tasks: data ?? [] },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   } catch (error) {
     return apiErrorResponse(error);
   }

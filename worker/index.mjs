@@ -18,7 +18,11 @@ import { createAutoUpdater } from "./auto-update.mjs";
 import { createCodexAutoUpdater } from "./codex-update.mjs";
 import { startRunHeartbeat } from "./run-heartbeat.mjs";
 import { createRelayClient } from "./relay-client.mjs";
-import { createWakeSignal, listenForWakeups } from "./wakeup.mjs";
+import {
+  createWakeSignal,
+  listenForWakeups,
+  duringCliUpdate,
+} from "./wakeup.mjs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -64,6 +68,19 @@ console.log(
   `Relay worker started with ${taskRunner.backend}; polling ${new URL(relayUrl).origin}; running up to ${DEFAULT_MAX_CONCURRENT_RUNS} agents`,
 );
 
+const native = printerCapabilities().length
+  ? ["native_printers", "print_handoff_v1"]
+  : [];
+const claimPriority = native.length
+  ? () =>
+      relayRequest("/api/worker/runs/claim", {
+        method: "POST",
+        body: JSON.stringify({
+          capabilities: native,
+          native_only: true,
+        }),
+      })
+  : undefined;
 const activeRuns = new Set();
 let idlePollInterval = pollInterval;
 while (!stopping) {
@@ -78,22 +95,13 @@ while (!stopping) {
           body: JSON.stringify({
             capabilities: [
               ...vehicleCapabilities(),
-              ...printerCapabilities(),
+              ...native,
               ...(taskRunner.backend === "codex" ? ["site_files"] : []),
             ],
             chat: true,
           }),
         }),
-      claimPriority: printerCapabilities().length
-        ? () =>
-            relayRequest("/api/worker/runs/claim", {
-              method: "POST",
-              body: JSON.stringify({
-                capabilities: ["native_printers"],
-                native_only: true,
-              }),
-            })
-        : undefined,
+      claimPriority,
       run: processClaimedRun,
       onSettled: wake.notify,
     });
@@ -115,9 +123,17 @@ while (!stopping) {
     }
     if (stopping) break;
     if (wake.pending) continue;
-    const codexUpdate = await checkForCodexUpdate({
-      activeRuns: activeRuns.size,
-    });
+    const codexUpdate = await duringCliUpdate(
+      checkForCodexUpdate({ activeRuns: activeRuns.size }),
+      {
+        wake,
+        claim: claimPriority,
+        run: processClaimedRun,
+        stopping: () => stopping,
+        onError: (e) =>
+          console.error("Native print claim failed: " + safeError(e)),
+      },
+    );
     if (codexUpdate.status === "updated") taskRunner.close?.();
     if (["updated", "current"].includes(codexUpdate.status))
       console.log(

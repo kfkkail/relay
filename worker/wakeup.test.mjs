@@ -108,3 +108,37 @@ it("wakes on private broadcasts and on each successful subscription", async () =
   await expect(listener).rejects.toMatchObject({ name: "AbortError" });
   expect(client.removeAllChannels).toHaveBeenCalledOnce();
 });
+
+it("handles a native wake during CLI maintenance and preserves the general queue signal", async () => {
+  const { duringCliUpdate } = await import("./wakeup.mjs");
+  const wake = createWakeSignal(),
+    update = Promise.withResolvers(),
+    printed = Promise.withResolvers();
+  const claim = vi.fn(async () => ({ run: { job_kind: "native_printer" } }));
+  const run = vi.fn(async () => printed.resolve());
+  const pending = duringCliUpdate(update.promise, {
+    wake,
+    claim,
+    run,
+    stopping: () => false,
+    onError: () => {},
+  });
+  wake.notify();
+  await printed.promise;
+  update.resolve({ status: "current" });
+  await expect(pending).resolves.toMatchObject({ status: "current" });
+  expect(run).toHaveBeenCalledOnce();
+  expect(wake.pending).toBe(true);
+});
+it("does not claim work on an immediate maintenance no-op", async () => {
+  const { duringCliUpdate } = await import("./wakeup.mjs");
+  const wake = createWakeSignal(),
+    claim = vi.fn();
+  await duringCliUpdate(Promise.resolve({ status: "not-due" }), {
+    wake,
+    claim,
+    stopping: () => false,
+  });
+  expect(claim).not.toHaveBeenCalled();
+  expect(wake.pending).toBe(false);
+});

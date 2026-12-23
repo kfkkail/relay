@@ -286,3 +286,35 @@ it("retries only receipt metadata on lost acknowledgement", async () =>
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(reports).toEqual(["accepted", "accepted"]);
   }));
+
+it("uses a verified inline PNG once and rejects corrupt bytes before authorization", async () =>
+  fixture(async ({ workspace, job, bytes }) => {
+    const download = vi.fn(),
+      request = vi.fn(async () => ({ authorized: true }));
+    const invoke = vi.fn(async (op, authorize) => {
+      if (authorize) await authorize();
+      return {
+        jobId: "17",
+        status: op.action === "status" ? "completed" : "accepted",
+      };
+    });
+    await runPrinterJob(
+      { ...job, inline_png: Buffer.alloc(bytes.length).toString("base64") },
+      request,
+      download,
+      { workspace, invoke },
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    expect(JSON.parse(request.mock.calls[0][1].body).status).toBe("failed");
+    await runPrinterJob(
+      { ...job, inline_png: bytes.toString("base64") },
+      request,
+      download,
+      { workspace, invoke },
+    );
+    expect(invoke.mock.calls.map(([op]) => op.action)).toEqual([
+      "submit",
+      "status",
+    ]);
+    expect(download).not.toHaveBeenCalled();
+  }));

@@ -52,7 +52,7 @@ import {
   nextLocalDateTimeMinute,
   utcToLocalDateTime,
 } from "@/lib/date-time";
-import type { OwnerAction, Task, TaskStatus, Worker } from "@/lib/types";
+import type { OwnerAction, Task, Worker } from "@/lib/types";
 import type { MyWorkFilter, TaskFilter } from "@/lib/routing";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
 import {
@@ -498,6 +498,20 @@ export function Dashboard({
     });
   }
 
+  async function dismissTask(task: Task) {
+    if (
+      !window.confirm(
+        `Dismiss “${task.title}”? Any queued run will be cancelled. The task and its history will stay in Done. This cannot be undone.`,
+      )
+    )
+      return;
+    await runAction(async () => {
+      await requestJson(`/api/tasks/${task.id}/dismiss`, { method: "POST" });
+      await refreshTasks();
+      closeDetail(`/tasks?status=${filter}`);
+    });
+  }
+
   function startFollowUp(task: Task) {
     setDraft({
       title: `Follow up: ${task.title}`,
@@ -683,7 +697,7 @@ export function Dashboard({
                     onClick={() => openTask(task.id)}
                   >
                     <div className="task-card-top">
-                      <StatusPill status={task.status} />
+                      <StatusPill task={task} />
                       <span>{relativeDate(task.updated_at)}</span>
                     </div>
                     <h2>{task.title}</h2>
@@ -758,6 +772,7 @@ export function Dashboard({
                 onQueue={() => queueTask(selected.id)}
                 onFeedback={(feedback) => sendFeedback(selected.id, feedback)}
                 onAccept={() => acceptTask(selected.id)}
+                onDismiss={() => dismissTask(selected)}
                 onFollowUp={() => startFollowUp(selected)}
                 onEdit={() => startEditing(selected)}
                 ownerActions={ownerActions}
@@ -1663,6 +1678,7 @@ function TaskDetail({
   onQueue,
   onFeedback,
   onAccept,
+  onDismiss,
   onFollowUp,
   onEdit,
   ownerActions,
@@ -1678,6 +1694,7 @@ function TaskDetail({
   onQueue: () => void;
   onFeedback: (feedback: string) => void;
   onAccept: () => void;
+  onDismiss: () => void;
   onFollowUp: () => void;
   onEdit: () => void;
   ownerActions: OwnerAction[];
@@ -1713,11 +1730,11 @@ function TaskDetail({
           <ArrowLeft size={18} />
           Tasks
         </button>
-        <StatusPill status={task.status} />
+        <StatusPill task={task} />
       </div>
       <div className="detail-heading">
         <div>
-          <StatusPill status={task.status} />
+          <StatusPill task={task} />
           <h1>{task.title}</h1>
           <p>
             Updated {formatDate(task.updated_at)}
@@ -1727,17 +1744,32 @@ function TaskDetail({
             {deliverables[task.deliverable].label}
           </span>
         </div>
-        {(task.status === "inbox" ||
-          (task.status === "waiting" && !latest)) && (
-          <button
-            className="primary-button compact"
-            disabled={busy}
-            onClick={onQueue}
-          >
-            <Send size={17} />
-            Queue run
-          </button>
-        )}
+        {task.status !== "done" &&
+          task.status !== "working" &&
+          active?.status !== "working" && (
+            <div className="handoff-actions">
+              {!active &&
+                (task.status === "inbox" ||
+                  (task.status === "waiting" && !latest)) && (
+                  <button
+                    className="primary-button compact"
+                    disabled={busy}
+                    onClick={onQueue}
+                  >
+                    <Send size={17} />
+                    Queue run
+                  </button>
+                )}
+              <button
+                className="secondary-button compact"
+                disabled={busy}
+                onClick={onDismiss}
+              >
+                <X size={17} />
+                Dismiss
+              </button>
+            </div>
+          )}
       </div>
 
       <details className="document-section" key={task.id}>
@@ -1885,7 +1917,7 @@ function TaskDetail({
         </section>
       )}
 
-      {failed && !active && !latest && (
+      {failed && !active && !latest && task.status !== "done" && (
         <section className="error-card">
           <p className="eyebrow">Attempt {failed.attempt} failed</p>
           <h2>The worker could not finish this run.</h2>
@@ -1995,6 +2027,38 @@ function TaskDetail({
         </section>
       )}
 
+      {task.status === "done" &&
+        !task.accepted_run_id &&
+        task.accepted_result === null && (
+          <section className="result-section">
+            <p>Dismissed without accepting a result.</p>
+            {latest && (
+              <details>
+                <summary>Previous result · attempt {latest.attempt}</summary>
+                <div className="markdown result-markdown">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    components={documentLinkComponents(
+                      task.id,
+                      latest.result_documents ?? [],
+                    )}
+                  >
+                    {latest.result_markdown}
+                  </ReactMarkdown>
+                </div>
+                <ResultDocuments
+                  taskId={task.id}
+                  documents={latest.result_documents ?? []}
+                />
+              </details>
+            )}
+            {failed && (
+              <p>
+                Attempt {failed.attempt} failed. {failed.error}
+              </p>
+            )}
+          </section>
+        )}
       {task.status === "done" && task.accepted_result && (
         <section className="result-section accepted">
           <div className="accepted-heading">
@@ -2030,7 +2094,20 @@ function TaskDetail({
   );
 }
 
-function StatusPill({ status }: { status: TaskStatus }) {
+function StatusPill({ task }: { task: Task }) {
+  const { status } = task;
+  if (
+    status === "done" &&
+    !task.accepted_run_id &&
+    task.accepted_result === null
+  ) {
+    return (
+      <span className="status-pill done">
+        <X size={13} />
+        Dismissed
+      </span>
+    );
+  }
   const Icon =
     status === "working"
       ? RefreshCw

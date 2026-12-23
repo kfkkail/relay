@@ -24,6 +24,8 @@ import {
   isLabelPrinter,
   loadedLabelMedia,
   CONTINUOUS_LABEL_LENGTH_MM,
+  ROLL_62,
+  continuousRollReady,
 } from "./printer-media.mjs";
 
 function requireValue(condition, message) {
@@ -93,7 +95,7 @@ const requested = [
   "urf-supported",
 ];
 
-function jobOptions(p, attrs, cached = false) {
+function jobOptions(p, attrs, cached = false, rollLength) {
   requireValue(
     attrs["printer-uuid"] === p.uuid &&
       attrs["printer-make-and-model"] === p.model,
@@ -140,10 +142,20 @@ function jobOptions(p, attrs, cached = false) {
     /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
     "Cannot verify one copy",
   );
-  return optionsFor(p, format, photo);
+  if (p.media === ROLL_62)
+    requireValue(
+      continuousRollReady(attrs, rollLength),
+      "Label length outside supported roll range",
+    );
+  return optionsFor(p, format, photo, rollLength);
 }
 
-function optionsFor(p, format, photo) {
+function optionsFor(
+  p,
+  format,
+  photo,
+  rollLength = CONTINUOUS_LABEL_LENGTH_MM * 100,
+) {
   const mediaOption = photo
     ? `ATTR collection media-col {
  MEMBER collection media-size {
@@ -152,11 +164,11 @@ function optionsFor(p, format, photo) {
  }
  MEMBER keyword media-type photographic-glossy
  }`
-    : p.media === "roll_current_62x0mm"
+    : p.media === ROLL_62
       ? `ATTR collection media-col {
  MEMBER collection media-size {
   MEMBER integer x-dimension 6200
-  MEMBER integer y-dimension ${CONTINUOUS_LABEL_LENGTH_MM * 100}
+  MEMBER integer y-dimension ${rollLength}
  }
  MEMBER keyword media-source main
  MEMBER keyword media-type roll
@@ -216,7 +228,31 @@ function ghostscriptEnvironment(root, env, bundle) {
   }
 }
 
-function validatePdf(pdf, env, run) {
+// Ask the existing nullpage pass for the effective page size in points.
+// EndPage reason 2 is device teardown, not an output page. Keep IPP units
+// (hundredths of a millimetre) all the way through validation and submission.
+const measurePage =
+  "<< /EndPage { exch pop 2 ne dup { (RelayPage ) print currentpagedevice /PageSize get == } if } bind >> setpagedevice";
+function labelLength(output) {
+  const sizes = [...output.matchAll(/^RelayPage (.*)$/gm)];
+  const size =
+    sizes.length === 1 && /^\[([0-9.]+) ([0-9.]+)\]$/.exec(sizes[0][1]);
+  const width = (Number(size?.[1]) * 2540) / 72;
+  const length = Math.round((Number(size?.[2]) * 2540) / 72);
+  requireValue(
+    Number.isFinite(width) &&
+      width > 0 &&
+      Number.isSafeInteger(length) &&
+      length > 0,
+    "Cannot verify label page size",
+  );
+  // Accept PDF generators that round the page width to whole points.
+  return Math.abs(width - 6200) <= 20
+    ? length
+    : CONTINUOUS_LABEL_LENGTH_MM * 100;
+}
+
+function validatePdf(pdf, env, run, roll) {
   const fd = openSync(pdf, "r");
   try {
     const header = Buffer.alloc(5);
@@ -236,6 +272,7 @@ function validatePdf(pdf, env, run) {
         "-dPDFSTOPONERROR",
         "-dPDFSTOPONWARNING",
         "-sDEVICE=nullpage",
+        ...(roll ? ["-c", measurePage] : []),
         "-f",
         pdf,
       ],
@@ -258,7 +295,10 @@ function validatePdf(pdf, env, run) {
       pages.every((page, index) => Number(page[1]) === index + 1),
     "Cannot verify PDF page count",
   );
-  return pages.length;
+  return {
+    pages: pages.length,
+    rollLength: roll ? labelLength(output) : undefined,
+  };
 }
 
 // Apple Raster has a 12-byte file header, 32-byte page headers, then
@@ -394,8 +434,8 @@ function render(root, dir, p, pdf, pages, env, bundle, run) {
 
 // No printer-supplied executable profile or PPD. A bounded, fixed local
 // Ghostscript device emits standard 8-bit sGray or 24-bit sRGB Apple Raster directly.
-export function renderDirect(dir, p, pdf, pages, env, run) {
-  const geometry = rasterGeometry(p.media, p.directDpi);
+export function renderDirect(dir, p, pdf, pages, env, run, rollLength) {
+  const geometry = rasterGeometry(p.media, p.directDpi, rollLength);
   requireValue(
     geometry && (p.media === LETTER || pages === 1),
     "Labels and photos require exactly one page",
@@ -603,7 +643,8 @@ export function printCommand(
         jobId: path,
       };
     }
-    const options = validated
+    let rollLength;
+    let options = validated
       ? configuration.validatedOptions
       : jobOptions(p, attrs, !!early && configuration.cached === true);
     let file;
@@ -639,9 +680,13 @@ export function printCommand(
     } else {
       const pdf = workspaceFile(root, path);
       ghostscriptEnvironment(root, env, bundle);
-      const pages = timed("pdf_validation_ms", () =>
-        validatePdf(pdf, { ...env, TMPDIR: dir }, run),
+      const validation = timed("pdf_validation_ms", () =>
+        validatePdf(pdf, { ...env, TMPDIR: dir }, run, p.media === ROLL_62),
       );
+      const { pages } = validation;
+      rollLength = validation.rollLength;
+      if (rollLength !== undefined)
+        options = jobOptions(p, attrs, false, rollLength);
       if (configuration?.maxPages)
         requireValue(
           pages <= configuration.maxPages,
@@ -650,7 +695,7 @@ export function printCommand(
       timed("validate_job_ms", () => request("Validate-Job", options));
       file = timed("render_ms", () =>
         p.directDpi
-          ? renderDirect(dir, p, pdf, pages, env, run)
+          ? renderDirect(dir, p, pdf, pages, env, run, rollLength)
           : p.ppd
             ? render(root, dir, p, pdf, pages, env, bundle, run)
             : pdf,
@@ -692,7 +737,7 @@ export function printCommand(
           requireValue(ok === true, "Print authorization unavailable");
           const fresh = timed("recheck_ms", inspectDevice);
           requireValue(
-            jobOptions(p, fresh) === options,
+            jobOptions(p, fresh, false, rollLength) === options,
             "Printer options changed",
           );
           const receipt = submit();

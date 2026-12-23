@@ -42,6 +42,33 @@ describe("Site bridge", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it("routes staged alias jobs directly without task creation", async () => {
+    const request_id = crypto.randomUUID(),
+      attachment_id = crypto.randomUUID();
+    const job = {
+      tool: "print_document",
+      request_id,
+      attachment_id,
+      printer_alias: "Office",
+      mode: "monochrome",
+      dpi: 300,
+    };
+    db.rpc.mockResolvedValueOnce({ data: request_id });
+    expect(
+      (await POST(request({ ...job, printer_id: crypto.randomUUID() }))).status,
+    ).toBe(400);
+    expect((await POST(request(job))).status).toBe(200);
+    expect(db.rpc).toHaveBeenCalledExactlyOnceWith(
+      "queue_alias_print",
+      expect.objectContaining({
+        p_owner: owner,
+        p_id: request_id,
+        p_alias: "Office",
+        p_file: attachment_id,
+        p_inline: false,
+      }),
+    );
+  });
   it("fails closed with no configuration", async () => {
     vi.stubEnv("RELAY_SITE_BRIDGE_OWNER_ID", "");
     expect((await POST(request({ tool: "get_tasks" }))).status).toBe(404);

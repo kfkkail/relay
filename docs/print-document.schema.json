@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "print_document",
+  "description": "Queue one monochrome, single-sided copy only when directly requested by the signed-in owner. Reuse request_id on retry. Never resubmit uncertain output with a fresh ID.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["request_id", "printer_alias", "mode"],
+  "properties": {
+    "request_id": { "type": "string", "format": "uuid" },
+    "printer_alias": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$"
+    },
+    "mode": { "const": "monochrome" },
+    "copies": { "const": 1 },
+    "sides": { "const": "one-sided" },
+    "media": {
+      "type": "string",
+      "pattern": "^[a-z0-9._-]{1,100}$",
+      "description": "Exact registered media_keyword. Omit to use the snapshot."
+    },
+    "dpi": {
+      "enum": [200, 203, 300, 360, 600],
+      "description": "Only on direct URF and only when advertised."
+    },
+    "line_art": {
+      "type": "boolean",
+      "default": false,
+      "description": "Only for explicit black and white line art. Discards midtones at 60%. Never enable automatically for photos."
+    },
+    "attachment_id": { "type": "string", "format": "uuid" },
+    "file_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "mime_type": {
+      "enum": ["application/pdf", "image/png", "image/jpeg", "image/webp"]
+    },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "content_base64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 4,
+      "maxLength": 5592408,
+      "description": "Exact programmatically encoded file, up to 4 MiB decoded. Never transcribe or approximate."
+    }
+  },
+  "oneOf": [
+    {
+      "required": ["attachment_id"],
+      "not": {
+        "anyOf": [
+          { "required": ["file_name"] },
+          { "required": ["mime_type"] },
+          { "required": ["sha256"] },
+          { "required": ["content_base64"] }
+        ]
+      }
+    },
+    {
+      "required": ["file_name", "mime_type", "sha256", "content_base64"],
+      "not": { "required": ["attachment_id"] }
+    }
+  ]
+}

@@ -107,7 +107,7 @@ function jobOptions(p, attrs) {
   const format = p.ppd || p.directDpi ? "image/urf" : "application/pdf";
   if (p.directDpi)
     requireValue(
-      directResolution(attrs, p.media) === p.directDpi &&
+      directResolution(attrs, p.media, p.directDpi) === p.directDpi &&
         rasterGeometry(p.media, p.directDpi),
       "Advertised raster resolution or media changed; recheck setup",
     );
@@ -490,6 +490,17 @@ export function printCommand(
     "Expected local .relay directory",
   );
   const dir = mkdtempSync(join(scratch, "ipp-"));
+  let deferred = false;
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  const timings = {};
+  const timed = (key, fn) => {
+    const start = performance.now();
+    try {
+      return fn();
+    } finally {
+      timings[key] = Math.round(performance.now() - start);
+    }
+  };
   try {
     function request(operation, attributes, file) {
       const test = join(dir, operation + ".test");
@@ -517,10 +528,12 @@ export function printCommand(
         ),
       );
     }
-    const attrs = request(
-      "Get-Printer-Attributes",
-      "ATTR keyword requested-attributes " + requested.join(","),
-    );
+    const inspectDevice = () =>
+      request(
+        "Get-Printer-Attributes",
+        "ATTR keyword requested-attributes " + requested.join(","),
+      );
+    const attrs = timed("capabilities_ms", inspectDevice);
     if (inspect) return attrs;
     if (status) {
       requireValue(
@@ -549,18 +562,22 @@ export function printCommand(
     const options = jobOptions(p, attrs);
     const pdf = workspaceFile(root, path);
     ghostscriptEnvironment(root, env, bundle);
-    const pages = validatePdf(pdf, { ...env, TMPDIR: dir }, run);
+    const pages = timed("pdf_validation_ms", () =>
+      validatePdf(pdf, { ...env, TMPDIR: dir }, run),
+    );
     if (configuration?.maxPages)
       requireValue(
         pages <= configuration.maxPages,
         "Document exceeds the native print page limit",
       );
-    request("Validate-Job", options);
-    const file = p.directDpi
-      ? renderDirect(dir, p, pdf, pages, env, run)
-      : p.ppd
-        ? render(root, dir, p, pdf, pages, env, bundle, run)
-        : pdf;
+    timed("validate_job_ms", () => request("Validate-Job", options));
+    const file = timed("render_ms", () =>
+      p.directDpi
+        ? renderDirect(dir, p, pdf, pages, env, run)
+        : p.ppd
+          ? render(root, dir, p, pdf, pages, env, bundle, run)
+          : pdf,
+    );
     const details = {
       printer: p.alias,
       media: p.media,
@@ -569,18 +586,46 @@ export function printCommand(
       sides: "one-sided",
     };
     if (action === "check") return { ...details, status: "validated" };
-    try {
-      const receipt = request("Print-Job", options, file);
-      const id = receipt["job-id"];
-      requireValue(/^[1-9]\d*$/.test(id), "Missing job ID");
-      return { ...details, status: "accepted", jobId: id };
-    } catch {
-      throw new Error(
-        "Submission uncertain. Do not retry. Check printer job history.",
-      );
+    const submit = () => {
+      try {
+        const receipt = timed("submit_ms", () =>
+          request("Print-Job", options, file),
+        );
+        const id = receipt["job-id"];
+        requireValue(/^[1-9]\d*$/.test(id), "Missing job ID");
+        return {
+          ...details,
+          status: "accepted",
+          jobId: id,
+          ...(configuration?.authorize ? { timings } : {}),
+        };
+      } catch {
+        throw new Error(
+          "Submission uncertain. Do not retry. Check printer job history.",
+        );
+      }
+    };
+    if (configuration?.authorize) {
+      // Keep the validated artifact private in this process across the DB gate.
+      // Always refresh physical identity and stock immediately before sending.
+      const pending = Promise.resolve()
+        .then(() => configuration.authorize())
+        .then((ok) => {
+          requireValue(ok === true, "Print authorization unavailable");
+          const fresh = timed("recheck_ms", inspectDevice);
+          requireValue(
+            jobOptions(p, fresh) === options,
+            "Printer options changed",
+          );
+          return submit();
+        })
+        .finally(cleanup);
+      deferred = true;
+      return pending;
     }
+    return submit();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (!deferred) cleanup();
   }
 }
 

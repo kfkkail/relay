@@ -229,3 +229,53 @@ it("fails before writing on traversal, tampering or oversized downloads", async 
     downloadInputs(run, [file], ".", oversized.download),
   ).rejects.toThrow("exceeds");
 });
+
+it("queues only authenticated explicit monochrome uploads using the bound owner", async () => {
+  const { POST } = await import("./print/route");
+  const bytes = pdf();
+  const settings = {
+    printer_alias: "Office",
+    mode: "monochrome",
+    media: "na_letter_8.5x11in",
+  };
+  const submit = (options, auth = "Bearer " + token) =>
+    POST(
+      new Request(origin, {
+        method: "POST",
+        body: bytes,
+        headers: {
+          authorization: auth,
+          "content-type": "application/pdf",
+          "content-length": String(bytes.length),
+          "x-request-id": task,
+          "x-file-name": "page.pdf",
+          "x-content-sha256": digest(bytes),
+          "x-print-settings": JSON.stringify(options),
+        },
+      }),
+    );
+  expect((await submit(settings, "")).status).toBe(401);
+  for (const extra of [
+    { mode: "color" },
+    { owner },
+    { copies: 2 },
+    { printer_alias: "" },
+    { uri: "ipp://example" },
+    { dpi: 900 },
+  ]) {
+    expect((await submit({ ...settings, ...extra })).status).toBe(400);
+  }
+  expect(admin).not.toHaveBeenCalled();
+  db.rpc.mockResolvedValue({ data: task });
+  expect((await submit(settings)).status).toBe(202);
+  expect(db.rpc).toHaveBeenCalledWith(
+    "queue_alias_print",
+    expect.objectContaining({
+      p_owner: owner,
+      p_id: task,
+      p_alias: "Office",
+      p_inline: true,
+      p_file: [...storage.keys()][0],
+    }),
+  );
+});

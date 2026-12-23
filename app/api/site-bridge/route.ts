@@ -2,6 +2,8 @@ import {
   getPrinterDashboard,
   getPrintStatus,
   queuePrinter,
+  stagedPrint,
+  queueAliasPrint,
 } from "@/lib/printers";
 import { ApiError } from "@/lib/api-error";
 import { headers, uuid, siteOwner } from "@/lib/site-auth";
@@ -38,6 +40,24 @@ export async function POST(request: Request) {
     ].includes(body.tool as string)
   ) {
     try {
+      if (body.tool === "print_document" && "printer_alias" in body) {
+        const parsed = stagedPrint.safeParse(args);
+        if (!parsed.success) return invalid();
+        const { request_id, attachment_id } = parsed.data;
+        return Response.json(
+          {
+            data: [
+              await queueAliasPrint(
+                owner,
+                request_id,
+                attachment_id,
+                parsed.data,
+              ),
+            ],
+          },
+          { headers },
+        );
+      }
       if (body.tool === "get_printers" && exactKeys(["tool"])) {
         const dashboard = await getPrinterDashboard(owner);
         return Response.json(
@@ -46,6 +66,8 @@ export async function POST(request: Request) {
               id: p.id,
               alias: p.alias,
               model: p.device.model,
+              media_keyword: p.device.media,
+              dpi: p.device.dpi ?? null,
               worker_id: p.worker_id,
               supported: p.device.supported === true,
               reason: p.device.reason ?? null,

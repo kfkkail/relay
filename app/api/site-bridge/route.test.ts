@@ -11,6 +11,8 @@ const { db, createAdminClient } = vi.hoisted(() => {
     neq: vi.fn().mockReturnThis(),
     order: vi.fn().mockReturnThis(),
     limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+    maybeSingle: vi.fn(),
+    rpc: vi.fn(),
   };
   return { db, createAdminClient: vi.fn(() => db) };
 });
@@ -31,6 +33,7 @@ function request(body: unknown, bearer = token) {
 describe("Site bridge", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    db.limit.mockResolvedValue({ data: [], error: null });
     vi.stubEnv("RELAY_SITE_BRIDGE_OWNER_ID", owner);
     vi.stubEnv(
       "RELAY_SITE_BRIDGE_TOKEN_SHA256",
@@ -52,7 +55,7 @@ describe("Site bridge", () => {
     expect(createAdminClient).not.toHaveBeenCalled();
   });
 
-  it("rejects writes and caller-supplied owner IDs", async () => {
+  it("rejects unsupported writes and caller-supplied owner IDs", async () => {
     for (const body of [
       { tool: "create_task" },
       { tool: "get_tasks", owner: "other" },
@@ -74,5 +77,94 @@ describe("Site bridge", () => {
     expect(db.from).toHaveBeenCalledWith(table);
     expect(db.eq).toHaveBeenCalledWith("user_id", owner);
     expect(db.limit).toHaveBeenCalledWith(20);
+  });
+
+  it("submits with server-selected owner and idempotency key", async () => {
+    const id = "12345678-1234-1234-1234-123456789abd";
+    db.rpc.mockResolvedValue({ data: id, error: null });
+    const result = await POST(
+      request({
+        tool: "submit_task",
+        request_id: id,
+        title: " Test ",
+        instructions: " Reply OK ",
+        deliverable: "investigation",
+      }),
+    );
+    expect(result.status).toBe(200);
+    expect(db.rpc).toHaveBeenCalledWith("submit_site_bridge_task", {
+      p_owner: owner,
+      p_task_id: id,
+      p_title: "Test",
+      p_instructions: "Reply OK",
+      p_deliverable: "investigation",
+    });
+    expect(await result.json()).toEqual({
+      data: [{ task_id: id, submitted: true }],
+    });
+  });
+  it("rejects malformed and conflicting submissions before accessing the database", async () => {
+    const valid = {
+      tool: "submit_task",
+      request_id: owner,
+      title: "Test",
+      instructions: "Reply OK",
+      deliverable: "investigation",
+    };
+    for (const body of [
+      { ...valid, owner: "other" },
+      { ...valid, request_id: "bad" },
+      { ...valid, instructions: " " },
+      { ...valid, title: "a".repeat(161) },
+      { ...valid, deliverable: "invalid" },
+      { ...valid, instructions: "Create a pull request" },
+    ]) {
+      expect((await POST(request(body))).status).toBe(400);
+    }
+    expect(createAdminClient).not.toHaveBeenCalled();
+  });
+  it("does not expose another owner's task", async () => {
+    db.maybeSingle.mockResolvedValueOnce({ data: null, error: null });
+    expect(
+      (await POST(request({ tool: "get_task_result", task_id: owner }))).status,
+    ).toBe(404);
+    expect(db.eq).toHaveBeenCalledWith("user_id", owner);
+    expect(db.from).not.toHaveBeenCalledWith("runs");
+  });
+  it("returns bounded result pages and separately scopes latest run", async () => {
+    db.maybeSingle
+      .mockResolvedValueOnce({
+        data: {
+          id: owner,
+          title: "Test",
+          status: "waiting",
+          deliverable: "investigation",
+          accepted_result: null,
+          accepted_run_id: null,
+        },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: {
+          id: owner,
+          status: "completed",
+          attempt: 1,
+          result_markdown: "a".repeat(12005),
+          result_documents: [],
+        },
+        error: null,
+      });
+    db.limit.mockReturnValueOnce(db);
+    const response = await POST(
+      request({ tool: "get_task_result", task_id: owner }),
+    );
+    expect(response.status).toBe(200);
+    const result = (await response.json()).data[0];
+    expect(result.result_text).toHaveLength(12000);
+    expect(result.next_offset).toBe(12000);
+    expect(result.latest_run.status).toBe("completed");
+    expect(
+      db.eq.mock.calls.filter((c) => c[0] === "user_id" && c[1] === owner),
+    ).toHaveLength(2);
   });
 });

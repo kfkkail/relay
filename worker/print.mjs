@@ -22,10 +22,12 @@ import {
   PHOTO,
   glossyPhotoReady,
   isLabelPrinter,
-  loadedLabelMedia,
-  CONTINUOUS_LABEL_LENGTH_MM,
+  labelReady,
   ROLL_62,
-  continuousRollReady,
+  rollRange,
+  isContinuousRoll,
+  mediaDimensions,
+  fittedLength,
 } from "./printer-media.mjs";
 
 function requireValue(condition, message) {
@@ -95,7 +97,7 @@ const requested = [
   "urf-supported",
 ];
 
-function jobOptions(p, attrs, cached = false, rollLength) {
+export function jobOptions(p, attrs, cached = false, rollLength) {
   requireValue(
     attrs["printer-uuid"] === p.uuid &&
       attrs["printer-make-and-model"] === p.model,
@@ -123,13 +125,13 @@ function jobOptions(p, attrs, cached = false, rollLength) {
     );
   else if (p.media !== LETTER)
     requireValue(
-      isLabelPrinter(p.model) &&
-        p.directDpi &&
-        loadedLabelMedia(attrs) === p.media,
+      isLabelPrinter(p.model) && p.directDpi && labelReady(p.media, attrs),
       "Unsupported label print path",
     );
   for (const [key, value] of [
-    ...(cached ? [] : [["media-ready", p.media]]),
+    ...(cached || (!photo && p.media !== LETTER)
+      ? []
+      : [["media-ready", p.media]]),
     ["document-format-supported", format],
     ["print-color-mode-supported", photo ? "color" : "monochrome"],
     ["sides-supported", "one-sided"],
@@ -142,20 +144,33 @@ function jobOptions(p, attrs, cached = false, rollLength) {
     /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
     "Cannot verify one copy",
   );
-  if (p.media === ROLL_62)
+  if (rollLength !== undefined)
     requireValue(
-      continuousRollReady(attrs, rollLength),
+      labelReady(p.media, attrs, rollLength),
       "Label length outside supported roll range",
     );
-  return optionsFor(p, format, photo, rollLength);
+  return optionsFor(p, format, photo, attrs, rollLength);
 }
 
-function optionsFor(
-  p,
-  format,
-  photo,
-  rollLength = CONTINUOUS_LABEL_LENGTH_MM * 100,
-) {
+function optionsFor(p, format, photo, attrs, rollLength) {
+  const roll = isContinuousRoll(p.media) ? mediaDimensions(p.media) : null;
+  const margins = !roll
+    ? ""
+    : ["top", "bottom", "left", "right"]
+        .map((side, i) => {
+          const key = "media-" + side + "-margin";
+          const value = attrs["media-col-ready"]?.match(
+            new RegExp(key + "=([0-9]+)(?=[ ,}])"),
+          )?.[1];
+          const fallback =
+            roll?.widthMm === 62 ? (i < 2 ? 303 : 154) : undefined;
+          return value || fallback
+            ? ` MEMBER integer ${key} ${value ?? fallback}`
+            : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+
   const mediaOption = photo
     ? `ATTR collection media-col {
  MEMBER collection media-size {
@@ -164,18 +179,15 @@ function optionsFor(
  }
  MEMBER keyword media-type photographic-glossy
  }`
-    : p.media === ROLL_62
+    : roll
       ? `ATTR collection media-col {
  MEMBER collection media-size {
-  MEMBER integer x-dimension 6200
-  MEMBER integer y-dimension ${rollLength}
+  MEMBER integer x-dimension ${Math.round(roll.widthMm * 100)}
+  MEMBER integer y-dimension ${rollLength ?? Math.round(roll.heightMm * 100)}
  }
  MEMBER keyword media-source main
  MEMBER keyword media-type roll
- MEMBER integer media-top-margin 303
- MEMBER integer media-bottom-margin 303
- MEMBER integer media-left-margin 154
- MEMBER integer media-right-margin 154
+${margins}
  }`
       : "ATTR keyword media " + p.media;
   return `ATTR mimeMediaType document-format ${format}
@@ -233,7 +245,7 @@ function ghostscriptEnvironment(root, env, bundle) {
 // (hundredths of a millimetre) all the way through validation and submission.
 const measurePage =
   "<< /EndPage { exch pop 2 ne dup { (RelayPage ) print currentpagedevice /PageSize get == } if } bind >> setpagedevice";
-function labelLength(output) {
+function labelLength(output, range) {
   const sizes = [...output.matchAll(/^RelayPage (.*)$/gm)];
   const size =
     sizes.length === 1 && /^\[([0-9.]+) ([0-9.]+)\]$/.exec(sizes[0][1]);
@@ -247,12 +259,18 @@ function labelLength(output) {
     "Cannot verify label page size",
   );
   // Accept PDF generators that round the page width to whole points.
-  return Math.abs(width - 6200) <= 20
-    ? length
-    : CONTINUOUS_LABEL_LENGTH_MM * 100;
+  if (Math.abs(width - (range?.widthMm ?? 62) * 100) <= 20) return length;
+  // Old registrations keep their existing 50 mm fallback until setup.
+  return range
+    ? Math.round(
+        fittedLength(range, width, (Number(size[2]) * 2540) / 72) * 100,
+      )
+    : 5000;
 }
 
-function validatePdf(pdf, env, run, roll) {
+function validatePdf(pdf, env, run, media) {
+  const range = rollRange(media);
+  const roll = media === ROLL_62 || range;
   const fd = openSync(pdf, "r");
   try {
     const header = Buffer.alloc(5);
@@ -272,6 +290,7 @@ function validatePdf(pdf, env, run, roll) {
         "-dPDFSTOPONERROR",
         "-dPDFSTOPONWARNING",
         "-sDEVICE=nullpage",
+        ...(range ? ["-dUseCropBox"] : []),
         ...(roll ? ["-c", measurePage] : []),
         "-f",
         pdf,
@@ -287,17 +306,19 @@ function validatePdf(pdf, env, run, roll) {
     if (error.code === "ENOENT") throw new Error("Ghostscript is required");
     throw new Error("PDF validation failed");
   }
-  const range = /^Processing pages 1 through ([1-9]\d*)\.\s*$/m.exec(output);
+  const pageRange = /^Processing pages 1 through ([1-9]\d*)\.\s*$/m.exec(
+    output,
+  );
   const pages = [...output.matchAll(/^Page ([1-9]\d*)\s*$/gm)];
   requireValue(
-    range &&
-      Number(range[1]) === pages.length &&
+    pageRange &&
+      Number(pageRange[1]) === pages.length &&
       pages.every((page, index) => Number(page[1]) === index + 1),
     "Cannot verify PDF page count",
   );
   return {
     pages: pages.length,
-    rollLength: roll ? labelLength(output) : undefined,
+    rollLength: roll ? labelLength(output, range) : undefined,
   };
 }
 
@@ -455,6 +476,7 @@ export function renderDirect(dir, p, pdf, pages, env, run, rollLength) {
       "-dPDFSTOPONWARNING",
       "-dFIXEDMEDIA",
       "-dPDFFitPage",
+      ...(rollRange(p.media) ? ["-dUseCropBox"] : []),
       "-sDEVICE=urf",
       p.media === PHOTO ? "-dcupsColorSpace=19" : "-dcupsColorSpace=18",
       "-dcupsBitsPerColor=8",
@@ -680,11 +702,11 @@ export function printCommand(
     } else {
       const pdf = workspaceFile(root, path);
       ghostscriptEnvironment(root, env, bundle);
-      const validation = timed("pdf_validation_ms", () =>
-        validatePdf(pdf, { ...env, TMPDIR: dir }, run, p.media === ROLL_62),
+      const measured = timed("pdf_validation_ms", () =>
+        validatePdf(pdf, { ...env, TMPDIR: dir }, run, p.media),
       );
-      const { pages } = validation;
-      rollLength = validation.rollLength;
+      const { pages } = measured;
+      rollLength = measured.rollLength;
       if (rollLength !== undefined)
         options = jobOptions(p, attrs, false, rollLength);
       if (configuration?.maxPages)

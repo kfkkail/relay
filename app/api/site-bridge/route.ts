@@ -1,3 +1,4 @@
+import { continuousRollLabel } from "@/lib/continuous-roll";
 import { requestsNativePrint } from "@/lib/print-routing";
 import {
   listRegisteredPrinters,
@@ -82,9 +83,7 @@ export async function POST(request: Request) {
                       )
                       ? "Not detected"
                       : "Letter"
-                    : p.device.media === "roll_current_62x0mm"
-                      ? "62 mm continuous roll (PDF height, 50 mm default)"
-                      : p.device.media,
+                    : (continuousRollLabel(p.device.media) ?? p.device.media),
             })),
           },
           { headers },

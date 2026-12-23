@@ -22,6 +22,8 @@ import {
   isLabelPrinter,
   loadedLabelMedia,
   mediaDimensions,
+  rollRange,
+  fittedLength,
   directResolution,
 } from "./printer-media.mjs";
 const uuid = /^urn:uuid:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -209,7 +211,7 @@ export function discoveredDevice(uri, attrs, root, config) {
               attrs["media-supported"] &&
               !includes(attrs, "media-supported", media)
             ? "Printer does not support Letter paper."
-            : !includes(attrs, "media-ready", device.media)
+            : !label && !includes(attrs, "media-ready", device.media)
               ? "The configured paper or label is not reported as loaded."
               : !includes(attrs, "print-color-mode-supported", "monochrome")
                 ? "Printer does not advertise monochrome mode."
@@ -321,6 +323,13 @@ export function imagePdf(
   lineArt = false,
 ) {
   const page = pageGeometry(keyword);
+  const range = rollRange(keyword);
+  if (range) {
+    // Include the existing image padding in the cut, before scaling to fit.
+    page.h =
+      (fittedLength(range, width, height, (page.margin * 25.4) / 72) * 72) /
+      25.4;
+  }
   const landscape = keyword === PHOTO && width > height;
   const [across, down] = landscape ? [height, width] : [width, height];
   const scale = Math.min(

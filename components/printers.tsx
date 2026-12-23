@@ -1,4 +1,5 @@
 "use client";
+import { continuousRollLabel } from "@/lib/continuous-roll";
 import { useEffect, useRef, useState } from "react";
 import { Printer, RefreshCw } from "lucide-react";
 import { RelayHeader } from "@/components/relay-header";
@@ -60,8 +61,8 @@ const modeLabel = (device: Device) =>
   isPhoto(device) ? "Color photo" : "Monochrome";
 function mediaLabel(device: Device) {
   if (isPhoto(device)) return "5 × 7 in glossy";
-  if (device.media === "roll_current_62x0mm")
-    return "62 mm continuous roll (PDF height, 50 mm default)";
+  const roll = continuousRollLabel(device.media);
+  if (roll) return roll;
   if (device.media === "na_letter_8.5x11in")
     return /^brother\s+ql-810wc?(?:\s+series)?$/i.test(device.model)
       ? "Roll not detected"

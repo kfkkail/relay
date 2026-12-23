@@ -194,6 +194,7 @@ process.stdout.write(JSON.stringify({ resultMarkdown: JSON.stringify(process.arg
       GH_TOKEN: "github-token",
       GIT_TERMINAL_PROMPT: "0",
     });
+    expect(env.RELAY_PRINT_HELPER).toBe(join(import.meta.dirname, "print.mjs"));
     expect(env.RELAY_WORKER_TOKEN).toBeUndefined();
     expect(env.RELAY_COMMAND_PATH).toBeUndefined();
     expect(env.OPENAI_API_KEY).toBeUndefined();

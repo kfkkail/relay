@@ -62,7 +62,7 @@ The worker downloads through its bearer-authenticated active run route. The task
 ## Native printing
 
 The printer management feature adds owner-scoped `get_printers`,
-`print_document`, and `get_print_status` operations. See
+`print_document`, `print_photo`, and `get_print_status` operations. See
 [native printer management](native-printers.md#site-bridge-tools) for their
 exact JSON schemas and rollout requirements. These operations use a native worker
 queue rather than an agent task.

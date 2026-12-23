@@ -2,10 +2,12 @@
 // Continuous rolls use an explicit, conservative initial 50 mm cut length.
 // The printer must advertise that length in the loaded media-size range.
 export const CONTINUOUS_LABEL_LENGTH_MM = 50;
+export const PHOTO = "na_5x7_5x7in";
 export const LETTER = "na_letter_8.5x11in";
 export const isLabelPrinter = (model) =>
   /^brother\s+ql-810wc?(?:\s+series)?$/i.test(model ?? "");
 export function mediaDimensions(keyword) {
+  if (keyword === PHOTO) return { widthMm: 127, heightMm: 177.8 };
   if (keyword === LETTER) return { widthMm: 215.9, heightMm: 279.4 };
   if (typeof keyword !== "string" || !/^[a-z0-9._-]{1,100}$/.test(keyword))
     return null;
@@ -38,15 +40,16 @@ export function loadedLabelMedia(attrs) {
   const ready = [...new Set((attrs["media-ready"] ?? "").split(/,\s*/))].filter(
     (m) =>
       m !== LETTER &&
+      m !== PHOTO &&
       mediaDimensions(m) &&
       (m !== "roll_current_62x0mm" || continuousRollReady(attrs)),
   );
   // If the printer reports multiple sizes, do not choose a roll arbitrarily.
   return ready.length === 1 ? ready[0] : null;
 }
-export function directResolution(attrs) {
+export function directResolution(attrs, media = LETTER) {
   const caps = (attrs["urf-supported"] ?? "").split(/,\s*/);
-  if (!caps.includes("W8")) return null;
+  if (!caps.includes(media === PHOTO ? "SRGB24" : "W8")) return null;
   const advertised = caps
     .filter((s) => /^RS\d+(?:-\d+)*$/.test(s))
     .flatMap((s) => s.slice(2).split("-").map(Number));
@@ -62,4 +65,22 @@ export function rasterGeometry(media, dpi) {
     height: Math.round((dims.heightMm / 25.4) * dpi),
     dpi,
   };
+}
+
+// Reject multiple trays or contradictory stock information.
+export function glossyPhotoReady(attrs) {
+  const col = attrs["media-col-ready"] ?? "";
+  const single = (key, value) => {
+    const fields = [...col.matchAll(/([a-z-]+)\s*=\s*([^{}\s,]+)/g)].filter(
+      (m) => m[1] === key,
+    );
+    return fields.length === 1 && fields[0][2] === value;
+  };
+  return (
+    attrs["media-ready"] === PHOTO &&
+    !/}\s*,?\s*{/.test(col) &&
+    single("x-dimension", "12700") &&
+    single("y-dimension", "17780") &&
+    single("media-type", "photographic-glossy")
+  );
 }

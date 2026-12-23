@@ -30,9 +30,12 @@ export async function POST(request: Request) {
   const exactKeys = (keys: string[]) =>
     Object.keys(args).every((key) => keys.includes(key));
   if (
-    ["get_printers", "print_document", "get_print_status"].includes(
-      body.tool as string,
-    )
+    [
+      "get_printers",
+      "print_document",
+      "print_photo",
+      "get_print_status",
+    ].includes(body.tool as string)
   ) {
     try {
       if (body.tool === "get_printers" && exactKeys(["tool"])) {
@@ -46,15 +49,19 @@ export async function POST(request: Request) {
               worker_id: p.worker_id,
               supported: p.device.supported === true,
               reason: p.device.reason ?? null,
-              mode: "monochrome",
+              mode: p.device.media === "na_5x7_5x7in" ? "color" : "monochrome",
               media:
-                p.device.media === "na_letter_8.5x11in"
-                  ? /^brother\s+ql-810wc?(?:\s+series)?$/i.test(p.device.model)
-                    ? "Not detected"
-                    : "Letter"
-                  : p.device.media === "roll_current_62x0mm"
-                    ? "62 x 50 mm (continuous roll)"
-                    : p.device.media,
+                p.device.media === "na_5x7_5x7in"
+                  ? "5 × 7 glossy"
+                  : p.device.media === "na_letter_8.5x11in"
+                    ? /^brother\s+ql-810wc?(?:\s+series)?$/i.test(
+                        p.device.model,
+                      )
+                      ? "Not detected"
+                      : "Letter"
+                    : p.device.media === "roll_current_62x0mm"
+                      ? "62 x 50 mm (continuous roll)"
+                      : p.device.media,
             })),
           },
           { headers },
@@ -71,7 +78,7 @@ export async function POST(request: Request) {
           { headers },
         );
       if (
-        body.tool === "print_document" &&
+        (body.tool === "print_document" || body.tool === "print_photo") &&
         exactKeys(["tool", "request_id", "printer_id", "attachment_id"]) &&
         typeof args.request_id === "string" &&
         uuid.test(args.request_id) &&
@@ -85,7 +92,7 @@ export async function POST(request: Request) {
             data: [
               await queuePrinter(owner, {
                 id: args.request_id,
-                kind: "print",
+                kind: body.tool === "print_photo" ? "photo" : "print",
                 printer: args.printer_id,
                 file: args.attachment_id,
               }),

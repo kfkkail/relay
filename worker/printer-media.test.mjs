@@ -199,3 +199,124 @@ it.skipIf(!gsAvailable)(
     }
   },
 );
+
+const photo = "na_5x7_5x7in";
+const glossy = {
+  ...attrs,
+  "printer-make-and-model": "EPSON ET-4800 Series",
+  "media-ready": photo,
+  "media-col-ready":
+    "{media-size={x-dimension=12700 y-dimension=17780} media-type=photographic-glossy media-source=main}",
+  "print-color-mode-supported": "monochrome,color",
+  "urf-supported": "W8,SRGB24,RS300-600",
+};
+it("requires unambiguous glossy stock and color raster support", () => {
+  const detect = (overrides) =>
+    discoveredDevice(uri, { ...glossy, ...overrides }, ".", { printers: [] });
+  expect(detect({})).toMatchObject({
+    media: photo,
+    format: "urf-direct",
+    dpi: 300,
+    supported: true,
+  });
+  for (const change of [
+    {
+      "media-col-ready": glossy["media-col-ready"].replace(
+        "photographic-glossy",
+        "stationery",
+      ),
+    },
+    { "media-col-ready": glossy["media-col-ready"].replace("12700", "10160") },
+    {
+      "media-col-ready":
+        glossy["media-col-ready"] + "," + glossy["media-col-ready"],
+    },
+    { "urf-supported": "W8,RS300" },
+    { "print-color-mode-supported": "monochrome" },
+  ])
+    expect(detect(change).supported).toBe(false);
+  expect(loadedLabelMedia(glossy)).toBeNull();
+});
+it("fits a landscape image in color and rejects documents on glossy paper", async () => {
+  const { preparePdf } = await import("./native-printer-child.mjs");
+  const { default: sharp } = await import("sharp");
+  const root = mkdtempSync(join(tmpdir(), "relay-photo-"));
+  try {
+    const file = join(root, "file.jpg"),
+      pdf = join(root, "photo.pdf");
+    await sharp({
+      create: { width: 70, height: 50, channels: 3, background: "red" },
+    })
+      .jpeg()
+      .toFile(file);
+    await preparePdf(file, "image/jpeg", pdf, photo);
+    const content = readFileSync(pdf, "latin1");
+    expect(content).toContain("/MediaBox [0 0 360 504]");
+    expect(content).toContain("/DeviceRGB");
+    expect(content).toContain("q 0 470.400 -336.000 0 348.000 16.800 cm");
+    await expect(
+      preparePdf(file, "application/pdf", pdf, photo),
+    ).rejects.toThrow();
+    await expect(preparePdf(file, "image/png", pdf, photo)).rejects.toThrow();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+it.skipIf(!gsAvailable)(
+  "validates a real 24-bit photo raster and checks glossy stock again without printing",
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "relay-photo-gs-"));
+    try {
+      const pdf = join(root, "photo.pdf");
+      writeFileSync(pdf, testPdf(photo));
+      const config = {
+        photo: true,
+        printers: [
+          {
+            alias: "photo",
+            uri,
+            uuid,
+            media: photo,
+            model: glossy["printer-make-and-model"],
+            directDpi: 300,
+          },
+        ],
+      };
+      let current = glossy;
+      const scripts = [];
+      const run = (cmd, args, opts) => {
+        if (cmd === "gs") return execFileSync(cmd, args, opts);
+        const script = readFileSync(args.at(-1), "utf8");
+        scripts.push(script);
+        const ok = "RECEIVED: 100 bytes\n status-code = successful-ok\n";
+        if (script.includes("Get-Printer-Attributes"))
+          return (
+            ok +
+            Object.entries(current)
+              .map(([k, v]) => " " + k + " (keyword) = " + v)
+              .join("\n")
+          );
+        expect(script).toContain("OPERATION Validate-Job");
+        expect(script).toContain("print-color-mode color");
+        expect(script).toContain("media-type photographic-glossy");
+        expect(script).toContain("x-dimension 12700");
+        expect(script).toContain("y-dimension 17780");
+        return ok;
+      };
+      const check = () =>
+        printCommand(["check", "photo", pdf], root, run, config);
+      expect(check()).toMatchObject({
+        status: "validated",
+        mode: "color",
+        copies: 1,
+      });
+      expect(scripts).toHaveLength(2);
+      current = { ...glossy, "media-col-ready": "" };
+      expect(check).toThrow(/glossy/);
+      config.photo = false;
+      expect(check).toThrow(/explicit/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

@@ -19,6 +19,8 @@ import {
   directResolution,
   rasterGeometry,
   LETTER,
+  PHOTO,
+  glossyPhotoReady,
   isLabelPrinter,
   loadedLabelMedia,
   CONTINUOUS_LABEL_LENGTH_MM,
@@ -101,14 +103,23 @@ function jobOptions(p, attrs) {
     attrs["printer-is-accepting-jobs"] === "true",
     "Printer not accepting jobs",
   );
+  const photo = p.media === PHOTO;
   const format = p.ppd || p.directDpi ? "image/urf" : "application/pdf";
   if (p.directDpi)
     requireValue(
-      directResolution(attrs) === p.directDpi &&
+      directResolution(attrs, p.media) === p.directDpi &&
         rasterGeometry(p.media, p.directDpi),
       "Advertised raster resolution or media changed; recheck setup",
     );
-  if (p.media !== LETTER)
+  if (photo)
+    requireValue(
+      p.directDpi &&
+        !p.ppd &&
+        !isLabelPrinter(p.model) &&
+        glossyPhotoReady(attrs),
+      "Expected loaded 5 × 7 glossy photo paper",
+    );
+  else if (p.media !== LETTER)
     requireValue(
       isLabelPrinter(p.model) &&
         p.directDpi &&
@@ -118,7 +129,7 @@ function jobOptions(p, attrs) {
   for (const [key, value] of [
     ["media-ready", p.media],
     ["document-format-supported", format],
-    ["print-color-mode-supported", "monochrome"],
+    ["print-color-mode-supported", photo ? "color" : "monochrome"],
     ["sides-supported", "one-sided"],
   ])
     requireValue(
@@ -129,8 +140,15 @@ function jobOptions(p, attrs) {
     /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
     "Cannot verify one copy",
   );
-  const mediaOption =
-    p.media === "roll_current_62x0mm"
+  const mediaOption = photo
+    ? `ATTR collection media-col {
+ MEMBER collection media-size {
+  MEMBER integer x-dimension 12700
+  MEMBER integer y-dimension 17780
+ }
+ MEMBER keyword media-type photographic-glossy
+ }`
+    : p.media === "roll_current_62x0mm"
       ? `ATTR collection media-col {
  MEMBER collection media-size {
   MEMBER integer x-dimension 6200
@@ -147,7 +165,7 @@ function jobOptions(p, attrs) {
   return `ATTR mimeMediaType document-format ${format}
  ATTR boolean ipp-attribute-fidelity true
  GROUP job-attributes-tag
- ATTR keyword print-color-mode monochrome
+ ATTR keyword print-color-mode ${photo ? "color" : "monochrome"}
  ATTR integer copies 1
  ATTR keyword sides one-sided
  ${mediaOption}`;
@@ -242,7 +260,13 @@ function validatePdf(pdf, env, run) {
 // Apple Raster has a 12-byte file header, 32-byte page headers, then
 // row-repeated PackBits data. Walk the encoded stream without expanding
 // pixels or loading the entire raster into memory.
-export function validateRaster(fd, size, expectedPages, geometry) {
+export function validateRaster(
+  fd,
+  size,
+  expectedPages,
+  geometry,
+  photo = false,
+) {
   let offset = 0;
   const cache = Buffer.alloc(64 * 1024);
   let cacheStart = -1;
@@ -285,7 +309,10 @@ export function validateRaster(fd, size, expectedPages, geometry) {
   );
   for (let page = 0; page < expectedPages; page++) {
     const h = readHeader(32);
-    requireValue(h[0] === 8 && h[1] === 0, "Expected grayscale URF output");
+    if (photo)
+      requireValue(h[0] === 24 && h[1] === 1, "Expected sRGB URF output");
+    else
+      requireValue(h[0] === 8 && h[1] === 0, "Expected grayscale URF output");
     const width = h.readUInt32BE(12);
     const height = h.readUInt32BE(16);
     requireValue(width > 0 && height > 0, "Invalid URF dimensions");
@@ -310,7 +337,7 @@ export function validateRaster(fd, size, expectedPages, geometry) {
         const count = control < 128 ? control + 1 : 257 - control;
         pixels += count;
         requireValue(pixels <= width, "Invalid URF pixel run");
-        reserve(control < 128 ? 1 : count);
+        reserve((control < 128 ? 1 : count) * (photo ? 3 : 1));
       }
     }
   }
@@ -362,12 +389,12 @@ function render(root, dir, p, pdf, pages, env, bundle, run) {
 }
 
 // No printer-supplied executable profile or PPD. A bounded, fixed local
-// Ghostscript device emits standard 8-bit sGray Apple Raster directly.
+// Ghostscript device emits standard 8-bit sGray or 24-bit sRGB Apple Raster directly.
 export function renderDirect(dir, p, pdf, pages, env, run) {
   const geometry = rasterGeometry(p.media, p.directDpi);
   requireValue(
     geometry && (p.media === LETTER || pages === 1),
-    "Labels require exactly one page",
+    "Labels and photos require exactly one page",
   );
   requireValue(
     geometry.width * geometry.height * pages <= 160_000_000,
@@ -385,7 +412,7 @@ export function renderDirect(dir, p, pdf, pages, env, run) {
       "-dFIXEDMEDIA",
       "-dPDFFitPage",
       "-sDEVICE=urf",
-      "-dcupsColorSpace=18",
+      p.media === PHOTO ? "-dcupsColorSpace=19" : "-dcupsColorSpace=18",
       "-dcupsBitsPerColor=8",
       "-dDuplex=false",
       "-r" + geometry.dpi,
@@ -404,7 +431,7 @@ export function renderDirect(dir, p, pdf, pages, env, run) {
   try {
     const size = statSync(out).size;
     requireValue(size <= 180_000_000, "Raster exceeds output limit");
-    validateRaster(fd, size, pages, geometry);
+    validateRaster(fd, size, pages, geometry, p.media === PHOTO);
   } finally {
     closeSync(fd);
   }
@@ -451,6 +478,11 @@ export function printCommand(
     "Use discover, inspect URI, check ALIAS PDF or --print ALIAS PDF",
   );
   const p = inspect ? { uri: endpoint(target) } : select(printers, target);
+  if (p.media === PHOTO)
+    requireValue(
+      configuration?.photo === true,
+      "Use an explicit native photo job",
+    );
   const scratch = join(root, ".relay");
   mkdirSync(scratch, { recursive: true, mode: 0o700 });
   requireValue(
@@ -532,7 +564,7 @@ export function printCommand(
     const details = {
       printer: p.alias,
       media: p.media,
-      mode: "monochrome",
+      mode: p.media === PHOTO ? "color" : "monochrome",
       copies: 1,
       sides: "one-sided",
     };

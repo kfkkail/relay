@@ -279,3 +279,45 @@ it("queues only authenticated explicit monochrome uploads using the bound owner"
     }),
   );
 });
+
+it("binds compact Letter PNG bytes to the stored digest after checking original integrity", async () => {
+  const { POST } = await import("./print/route");
+  const bytes = await sharp({
+    create: { width: 512, height: 512, channels: 3, background: "#808080" },
+  })
+    .png({ compressionLevel: 0 })
+    .toBuffer();
+  const settings = {
+    printer_alias: "Office",
+    mode: "monochrome",
+    media: "na_letter_8.5x11in",
+  };
+  const submit = (hash) =>
+    POST(
+      new Request(origin, {
+        method: "POST",
+        body: bytes,
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "image/png",
+          "content-length": String(bytes.length),
+          "x-request-id": task,
+          "x-file-name": "page.png",
+          "x-content-sha256": hash,
+          "x-print-settings": JSON.stringify(settings),
+        },
+      }),
+    );
+  db.rpc.mockResolvedValue({ data: task });
+  expect((await submit("0".repeat(64))).status).toBe(422);
+  expect(storage.size).toBe(0);
+  expect((await submit(digest(bytes))).status).toBe(202);
+  const stored = Buffer.from(await [...storage.values()][0].arrayBuffer());
+  expect(stored.length).toBeLessThan(bytes.length);
+  expect(db.insert).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sha256: digest(stored),
+      byte_size: stored.length,
+    }),
+  );
+});

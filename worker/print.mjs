@@ -135,14 +135,11 @@ function toolEnvironment(root, bundle) {
   return env;
 }
 
-function render(root, dir, p, pdf, env, bundle, run) {
-  const base = bundle ? join(root, ".relay-print/usr") : "/usr";
-  requireValue(
-    /^[a-z0-9._-]+$/i.test(p.pageSize ?? ""),
-    "Missing or invalid PPD pageSize",
-  );
-  const filters = join(base, "lib/cups/filter");
+// The same Ghostscript installation used by the raster pipeline also checks PDF
+// syntax and interprets every page without producing output.
+function ghostscriptEnvironment(root, env, bundle) {
   if (bundle) {
+    const base = join(root, ".relay-print/usr");
     const gs = join(base, "share/ghostscript");
     const versions = readdirSync(gs);
     requireValue(
@@ -155,6 +152,130 @@ function render(root, dir, p, pdf, env, bundle, run) {
       .concat(join(base, "share/fonts/type1/urw-base35"))
       .join(":");
   }
+}
+
+function validatePdf(pdf, env, run) {
+  const fd = openSync(pdf, "r");
+  try {
+    const header = Buffer.alloc(5);
+    readSync(fd, header);
+    requireValue(header.toString() === "%PDF-", "Expected PDF input");
+  } finally {
+    closeSync(fd);
+  }
+  let output;
+  try {
+    output = run(
+      "gs",
+      [
+        "-dSAFER",
+        "-dBATCH",
+        "-dNOPAUSE",
+        "-dPDFSTOPONERROR",
+        "-dPDFSTOPONWARNING",
+        "-sDEVICE=nullpage",
+        "-f",
+        pdf,
+      ],
+      {
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 120000,
+      },
+    );
+  } catch (error) {
+    if (error.code === "ENOENT") throw new Error("Ghostscript is required");
+    throw new Error("PDF validation failed");
+  }
+  const range = /^Processing pages 1 through ([1-9]\d*)\.\s*$/m.exec(output);
+  const pages = [...output.matchAll(/^Page ([1-9]\d*)\s*$/gm)];
+  requireValue(
+    range &&
+      Number(range[1]) === pages.length &&
+      pages.every((page, index) => Number(page[1]) === index + 1),
+    "Cannot verify PDF page count",
+  );
+  return pages.length;
+}
+
+// Apple Raster has a 12-byte file header, 32-byte page headers, then
+// row-repeated PackBits data. Walk the encoded stream without expanding
+// pixels or loading the entire raster into memory.
+function validateRaster(fd, size, expectedPages) {
+  let offset = 0;
+  const cache = Buffer.alloc(64 * 1024);
+  let cacheStart = -1;
+  let cacheLength = 0;
+  function reserve(length) {
+    requireValue(offset + length <= size, "Truncated URF output");
+    const start = offset;
+    offset += length;
+    return start;
+  }
+  function readHeader(length) {
+    const header = Buffer.alloc(length);
+    requireValue(
+      readSync(fd, header, 0, length, reserve(length)) === length,
+      "Truncated URF output",
+    );
+    return header;
+  }
+  function byte() {
+    const pos = reserve(1);
+    if (pos < cacheStart || pos >= cacheStart + cacheLength) {
+      cacheStart = pos;
+      cacheLength = readSync(fd, cache, 0, cache.length, pos);
+      requireValue(cacheLength > 0, "Truncated URF output");
+    }
+    return cache[pos - cacheStart];
+  }
+  const file = readHeader(12);
+  requireValue(
+    file.subarray(0, 8).equals(Buffer.from("UNIRAST\0")),
+    "Expected URF output",
+  );
+  const declaredPages = file.readUInt32BE(8);
+  // CUPS can emit zero or an unknown count; the PDF count remains authoritative.
+  requireValue(
+    declaredPages === 0 ||
+      declaredPages === 0xffffffff ||
+      declaredPages === expectedPages,
+    "URF page count mismatch",
+  );
+  for (let page = 0; page < expectedPages; page++) {
+    const h = readHeader(32);
+    requireValue(h[0] === 8 && h[1] === 0, "Expected grayscale URF output");
+    const width = h.readUInt32BE(12);
+    const height = h.readUInt32BE(16);
+    requireValue(width > 0 && height > 0, "Invalid URF dimensions");
+    let rows = 0;
+    while (rows < height) {
+      rows += byte() + 1;
+      requireValue(rows <= height, "Invalid URF row repeat");
+      let pixels = 0;
+      while (pixels < width) {
+        const control = byte();
+        // 128 clears the rest of the row; other controls encode a
+        // repeated pixel (0-127) or a literal run (129-255).
+        if (control === 128) break;
+        const count = control < 128 ? control + 1 : 257 - control;
+        pixels += count;
+        requireValue(pixels <= width, "Invalid URF pixel run");
+        reserve(control < 128 ? 1 : count);
+      }
+    }
+  }
+  requireValue(offset === size, "URF page count mismatch or trailing data");
+}
+
+function render(root, dir, p, pdf, pages, env, bundle, run) {
+  const base = bundle ? join(root, ".relay-print/usr") : "/usr";
+  requireValue(
+    /^[a-z0-9._-]+$/i.test(p.pageSize ?? ""),
+    "Missing or invalid PPD pageSize",
+  );
+  const filters = join(base, "lib/cups/filter");
   const out = join(dir, "page.urf");
   const fd = openSync(out, "wx+", 0o600);
   try {
@@ -185,14 +306,7 @@ function render(root, dir, p, pdf, env, bundle, run) {
         timeout: 120000,
       },
     );
-    const header = Buffer.alloc(45);
-    requireValue(
-      readSync(fd, header, 0, 45, 0) === 45 &&
-        header.subarray(0, 8).equals(Buffer.from("UNIRAST\0")) &&
-        header[12] === 8 &&
-        header[13] === 0,
-      "Expected grayscale URF output",
-    );
+    validateRaster(fd, statSync(out).size, pages);
     return out;
   } finally {
     closeSync(fd);
@@ -273,16 +387,12 @@ export function printCommand(
     if (inspect) return attrs;
     const options = jobOptions(p, attrs);
     const pdf = workspaceFile(root, path);
-    const fd = openSync(pdf, "r");
-    try {
-      const header = Buffer.alloc(5);
-      readSync(fd, header);
-      requireValue(header.toString() === "%PDF-", "Expected PDF input");
-    } finally {
-      closeSync(fd);
-    }
+    ghostscriptEnvironment(root, env, bundle);
+    const pages = validatePdf(pdf, { ...env, TMPDIR: dir }, run);
     request("Validate-Job", options);
-    const file = p.ppd ? render(root, dir, p, pdf, env, bundle, run) : pdf;
+    const file = p.ppd
+      ? render(root, dir, p, pdf, pages, env, bundle, run)
+      : pdf;
     const details = {
       printer: p.alias,
       media: p.media,

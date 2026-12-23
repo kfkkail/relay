@@ -22,6 +22,17 @@ const bodySchema = z.discriminatedUnion("action", [
       action: z.literal("result"),
       status: z.enum(["accepted", "completed", "failed", "uncertain"]),
       message: z.string().max(500),
+      timings: z
+        .object({
+          download_ms: z.number().int().nonnegative().optional(),
+          prepare_ms: z.number().int().nonnegative().optional(),
+          authorize_ms: z.number().int().nonnegative().optional(),
+          submit_ms: z.number().int().nonnegative().optional(),
+          accepted_ms: z.number().int().nonnegative().optional(),
+          completion_check_ms: z.number().int().nonnegative().optional(),
+        })
+        .strict()
+        .optional(),
       job_id: z
         .string()
         .regex(/^[1-9][0-9]{0,15}$/)
@@ -64,7 +75,7 @@ export async function POST(
     }
     const { data: job, error: readError } = await db
       .from("printer_jobs")
-      .select("id,kind,status")
+      .select("id,kind,status,result")
       .eq("id", jobId)
       .eq("worker_id", worker.id)
       .eq("user_id", worker.user_id)
@@ -79,18 +90,31 @@ export async function POST(
       result = { devices: body.devices };
     } else {
       status = body.status;
+      const acceptedFollowup =
+        job.status === "accepted" &&
+        body.job_id &&
+        body.job_id === job.result?.job_id;
+      if (acceptedFollowup && status === "accepted")
+        return Response.json({ recorded: true });
       if (
         (status === "accepted" || status === "completed") &&
         (!["test", "print"].includes(job.kind) ||
-          job.status !== "submitting" ||
+          (job.status !== "submitting" && !acceptedFollowup) ||
           !body.job_id)
       )
         throw new ApiError("Invalid submission result.", 409);
       if (job.status === "submitting" && status === "failed")
         status = "uncertain";
-      if (!["working", "submitting"].includes(job.status))
+      if (
+        !["working", "submitting"].includes(job.status) &&
+        !(acceptedFollowup && ["completed", "uncertain"].includes(status))
+      )
         throw new ApiError("Printer job already finalized.", 409);
-      result = { message: body.message, job_id: body.job_id ?? null };
+      result = {
+        message: body.message,
+        job_id: body.job_id ?? null,
+        ...(body.timings ? { timings: body.timings } : {}),
+      };
     }
     const { data, error } = await db
       .from("printer_jobs")

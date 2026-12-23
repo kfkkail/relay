@@ -560,24 +560,55 @@ export function printCommand(
       };
     }
     const options = jobOptions(p, attrs);
-    const pdf = workspaceFile(root, path);
-    ghostscriptEnvironment(root, env, bundle);
-    const pages = timed("pdf_validation_ms", () =>
-      validatePdf(pdf, { ...env, TMPDIR: dir }, run),
-    );
-    if (configuration?.maxPages)
+    let file;
+    if (configuration?.imageRaster) {
       requireValue(
-        pages <= configuration.maxPages,
-        "Document exceeds the native print page limit",
+        p.media === LETTER &&
+          p.directDpi &&
+          configuration.authorize &&
+          Buffer.isBuffer(configuration.imageRaster),
+        "Unexpected image raster",
       );
-    timed("validate_job_ms", () => request("Validate-Job", options));
-    const file = timed("render_ms", () =>
-      p.directDpi
-        ? renderDirect(dir, p, pdf, pages, env, run)
-        : p.ppd
-          ? render(root, dir, p, pdf, pages, env, bundle, run)
-          : pdf,
-    );
+      file = timed("render_ms", () => {
+        const raster = join(dir, "image.urf");
+        writeFileSync(raster, configuration.imageRaster, {
+          mode: 0o600,
+          flag: "wx",
+        });
+        const fd = openSync(raster, "r");
+        try {
+          validateRaster(
+            fd,
+            configuration.imageRaster.length,
+            1,
+            rasterGeometry(p.media, p.directDpi),
+          );
+        } finally {
+          closeSync(fd);
+        }
+        return raster;
+      });
+      timed("validate_job_ms", () => request("Validate-Job", options));
+    } else {
+      const pdf = workspaceFile(root, path);
+      ghostscriptEnvironment(root, env, bundle);
+      const pages = timed("pdf_validation_ms", () =>
+        validatePdf(pdf, { ...env, TMPDIR: dir }, run),
+      );
+      if (configuration?.maxPages)
+        requireValue(
+          pages <= configuration.maxPages,
+          "Document exceeds the native print page limit",
+        );
+      timed("validate_job_ms", () => request("Validate-Job", options));
+      file = timed("render_ms", () =>
+        p.directDpi
+          ? renderDirect(dir, p, pdf, pages, env, run)
+          : p.ppd
+            ? render(root, dir, p, pdf, pages, env, bundle, run)
+            : pdf,
+      );
+    }
     const details = {
       printer: p.alias,
       media: p.media,

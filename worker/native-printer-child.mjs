@@ -12,6 +12,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { deflateSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
+import { imageUrf } from "./image-urf.mjs";
 import { printCommand } from "./print.mjs";
 
 import {
@@ -572,7 +573,18 @@ async function execute(root, request) {
     const start = performance.now();
     if (request.kind === "test")
       writeFileSync(request.pdf, testPdf(device.media), { mode: 0o600 });
-    else if (request.mime !== "application/pdf")
+    else if (
+      device.media === media &&
+      p.directDpi &&
+      request.mime !== "application/pdf"
+    ) {
+      selected.imageRaster = await imageUrf(
+        request.input,
+        request.mime,
+        p.directDpi,
+        device.settings?.line_art,
+      );
+    } else if (request.mime !== "application/pdf")
       await preparePdf(
         request.input,
         request.mime,

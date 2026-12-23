@@ -52,3 +52,30 @@ The printer must report a single loaded `na_5x7_5x7in` with 127 × 177.8 mm dime
 Setup detects the reported loaded roll rather than the printer default. For an unambiguous fixed-size label with a supported keyword, Relay uses its reported dimensions (10–63 mm width, 10–300 mm length). The verified 62 mm continuous roll (`roll_current_62x0mm`) initially uses a **50 mm cut length** and the specific IPP media collection/margins accepted by the live Brother Validate-Job check. The loaded media collection must explicitly advertise a range containing 50 mm. No unspecified length or ambiguous roll is guessed. A changed roll blocks a pending print; recheck setup to refresh media before authorizing another print. Labels use direct 8-bit grayscale URF; a single PDF page or image is fitted to that label. Leave appropriate margins in PDF artwork. Printing and cutting on the physical Brother still need verification; this setup check does not submit a label.
 
 The Office WF-3720 and Brother advertised W8/300 dpi; Relay Pi's Ghostscript 10.05.1 can generate URF. The verified Brother 62 × 50 mm request uses source main, media type roll, top/bottom margins 3.03 mm and left/right margins 1.54 mm. These values are scoped to the exact supported roll keyword, with IPP fidelity required.
+
+## Fast print bridge
+
+Deploy the API and apply `20261223080000_printer_alias_jobs.sql` before the updated worker. The separate private ChatGPT connector must be republished with native print actions; a GitHub merge alone does not add tools to ChatGPT. Do not use `submit_task` for a routine physical print.
+
+For callers with a staged attachment, `print_document` and `print_photo` accept exactly one of `printer_id` or `printer_alias`. The alias is case-insensitive and resolved transactionally against the configured owner, without printer rediscovery or a separate printer-list request. Unknown or unready aliases fail closed. An identical replay still targets the original immutable job even if the printer is renamed.
+
+For clients with actual file bytes, submit a single **binary** request to `POST /api/site-bridge/print` using the existing server-side bridge credential:
+
+- Authorization: Bearer token (never expose in frontend/client code).
+- Content-Type: original PNG, JPEG, WebP, or PDF.
+- Content-Length: exact byte count, up to 4 MiB.
+- X-Request-Id: fresh UUID for each separately authorized physical print; reuse on retries.
+- X-Printer-Alias: registered alias, e.g. Office.
+- X-File-Name: original filename.
+- X-Content-Sha256: SHA-256 of exact submitted bytes, lowercase hex.
+- X-Print-Mode: document (default) or photo (explicit).
+
+The body contains actual file bytes, not serialized base64 JSON. One request validates and stages the file, resolves the registered alias and queues the deterministic native print job. The returned job ID equals the request ID. Retrieve progress via `get_print_status`. Never create a new request ID after an ambiguous response; repeat identical bytes/settings or query the original ID. This route reuses the existing native queue's authorization and idempotency invariants. It cannot alter the separate connector host's byte-transfer API.
+
+For explicitly monochrome line artwork, a caller with local file access may use `node scripts/prepare-print-file.mjs SOURCE OUTPUT.png line-art` before uploading. Grayscale mode (default) retains tones; line-art uses a 60% threshold and two-color PNG, so never choose it for photos or documents that need gray detail. The command writes a new file exclusively and reports the digest and size of the actual bytes to send. The original is untouched.
+
+The native worker retains the verified render in its private temporary job directory, checks its fingerprint and live IPP identity/media/options again after one-time submission authorization, and sends the same spool instead of validating/rasterizing twice. It reports accepted status and the real printer job ID before checking physical completion. A matching receipt may later transition accepted to completed or uncertain; no additional physical submission occurs. A saturated agent scheduler may claim one additional printer-only slot; it cannot claim another agent via that request.
+
+The worker logs download, preparation, authorization, submission, acceptance and completion-check durations, attaching acceptance timings to the job result. Queue duration is `started_at - created_at`; the combined endpoint logs validation/storage/queue durations separately. The performance target is ten seconds from accepted submission to printer acceptance on a ready local printer, not including physical warm-up or transfer before the request.
+
+Local benchmark (300 dpi monochrome URF, Ghostscript 10.05.1, real 1103 × 1426 worksheet, mocked IPP): median of three preflight + submit runs, 686 ms before versus 302 ms after; Ghostscript launches reduced from 4 to 2, IPP operations from 5 to 4. Optional line-art optimization reduced the 1,248,778-byte worksheet to 27,585 bytes in 325 ms; grayscale output was 468,513 bytes in 135 ms. This is not a live Pi or printer acceptance benchmark. No physical pages were submitted.

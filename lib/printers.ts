@@ -35,6 +35,11 @@ export const deviceSchema = z
     "Direct raster resolution required",
   )
   .refine((d) => {
+    if (d.media === "na_5x7_5x7in")
+      return (
+        !/^brother\s+ql-810wc?(?:\s+series)?$/i.test(d.model) &&
+        (!d.supported || d.format === "urf-direct")
+      );
     if (d.media === "na_letter_8.5x11in")
       return (
         !d.supported || !/^brother\s+ql-810wc?(?:\s+series)?$/i.test(d.model)
@@ -54,7 +59,7 @@ export const deviceSchema = z
       Number(m[2]) * factor >= 10 &&
       Number(m[2]) * factor <= 300
     );
-  }, "Invalid label media");
+  }, "Invalid printer media");
 export const printerAction = z.discriminatedUnion("action", [
   z
     .object({
@@ -84,14 +89,14 @@ export const printerAction = z.discriminatedUnion("action", [
     .strict(),
   z
     .object({
-      action: z.literal("test"),
+      action: z.enum(["test", "photo_test"]),
       request_id: printerId,
       printer_id: printerId,
     })
     .strict(),
 ]);
 const selectJob =
-  "id,worker_id,kind,printer_id,status,result,created_at,started_at,finished_at";
+  "id,worker_id,kind,printer_id,media:printer_snapshot->>media,status,result,created_at,started_at,finished_at";
 const selectPublicPrinter = "id,worker_id,alias,device,updated_at";
 
 export async function getPrinterDashboard(owner: string) {
@@ -142,7 +147,7 @@ export async function queuePrinter(
   owner: string,
   input: {
     id: string;
-    kind: "discover" | "setup" | "test" | "print";
+    kind: "discover" | "setup" | "test" | "print" | "photo" | "photo_test";
     worker?: string;
     printer?: string;
     file?: string;
@@ -189,6 +194,7 @@ export async function updatePrinter(
         worker: input.worker_id,
       });
     case "setup":
+    case "photo_test":
     case "test":
       return queuePrinter(owner, {
         id: input.request_id,

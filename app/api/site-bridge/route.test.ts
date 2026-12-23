@@ -79,33 +79,39 @@ describe("Site bridge", () => {
     expect(db.limit).toHaveBeenCalledWith(20);
   });
 
-  it("queues a native print by staged attachment and registered printer ID, not URI", async () => {
-    const id = "12345678-1234-1234-1234-123456789abd";
-    db.rpc.mockResolvedValue({ data: id, error: null });
-    const body = {
-      tool: "print_document",
-      request_id: id,
-      printer_id: owner,
-      attachment_id: owner,
-    };
-    expect(
-      (await POST(request({ ...body, uri: "ipp://example.org" }))).status,
-    ).toBe(400);
-    expect(createAdminClient).not.toHaveBeenCalled();
-    const response = await POST(request(body));
-    expect(response.status).toBe(200);
-    expect(db.rpc).toHaveBeenCalledWith("queue_printer_job", {
-      p_owner: owner,
-      p_id: id,
-      p_kind: "print",
-      p_printer: owner,
-      p_file: owner,
-      p_worker: null,
-    });
-    expect(await response.json()).toEqual({
-      data: [{ job_id: id, submitted: true }],
-    });
-  });
+  it.each([
+    ["print_document", "print"],
+    ["print_photo", "photo"],
+  ])(
+    "queues %s by staged attachment and registered printer ID",
+    async (tool, kind) => {
+      const id = "12345678-1234-1234-1234-123456789abd";
+      db.rpc.mockResolvedValue({ data: id, error: null });
+      const body = {
+        tool,
+        request_id: id,
+        printer_id: owner,
+        attachment_id: owner,
+      };
+      expect(
+        (await POST(request({ ...body, uri: "ipp://example.org" }))).status,
+      ).toBe(400);
+      expect(createAdminClient).not.toHaveBeenCalled();
+      const response = await POST(request(body));
+      expect(response.status).toBe(200);
+      expect(db.rpc).toHaveBeenCalledWith("queue_printer_job", {
+        p_owner: owner,
+        p_id: id,
+        p_kind: kind,
+        p_printer: owner,
+        p_file: owner,
+        p_worker: null,
+      });
+      expect(await response.json()).toEqual({
+        data: [{ job_id: id, submitted: true }],
+      });
+    },
+  );
   it("submits with server-selected owner and idempotency key", async () => {
     const id = "12345678-1234-1234-1234-123456789abd";
     db.rpc.mockResolvedValue({ data: id, error: null });

@@ -26,6 +26,7 @@ type Worker = {
 type Job = {
   id: string;
   kind: string;
+  media: string | null;
   worker_id: string;
   printer_id: string | null;
   status: string;
@@ -54,7 +55,11 @@ const labels: Record<string, string> = {
   failed: "Failed",
   uncertain: "Uncertain — check printer before retrying",
 };
+const isPhoto = (device: Device) => device.media === "na_5x7_5x7in";
+const modeLabel = (device: Device) =>
+  isPhoto(device) ? "Color photo" : "Monochrome";
 function mediaLabel(device: Device) {
+  if (isPhoto(device)) return "5 × 7 in glossy";
   if (device.media === "roll_current_62x0mm")
     return "62 × 50 mm (continuous roll)";
   if (device.media === "na_letter_8.5x11in")
@@ -227,7 +232,9 @@ export function Printers({ userEmail }: { userEmail: string }) {
                     <dt>Worker</dt>
                     <dd>{w?.name ?? "Unknown worker"}</dd>
                     <dt>Defaults</dt>
-                    <dd>Monochrome · {mediaLabel(p.device)} · One-sided</dd>
+                    <dd>
+                      {modeLabel(p.device)} · {mediaLabel(p.device)} · One-sided
+                    </dd>
                     <dt>Status</dt>
                     <dd>
                       {p.device.supported ? "Ready to print" : "Setup required"}
@@ -326,22 +333,29 @@ export function Printers({ userEmail }: { userEmail: string }) {
                       onClick={() => {
                         if (
                           window.confirm(
-                            "Print one monochrome test on " +
+                            "Print one " +
+                              modeLabel(p.device).toLowerCase() +
+                              " test on " +
                               p.alias +
                               " (" +
                               mediaLabel(p.device) +
-                              ") ?",
+                              ")?",
                           )
                         )
                           void action(
-                            { action: "test", printer_id: p.id },
-                            "test:" + p.id,
+                            {
+                              action: isPhoto(p.device) ? "photo_test" : "test",
+                              printer_id: p.id,
+                            },
+                            modeLabel(p.device) + ":test:" + p.id,
                           );
                       }}
                     >
-                      {p.device.media === "na_letter_8.5x11in"
-                        ? "Print test page"
-                        : "Print test label"}
+                      {isPhoto(p.device)
+                        ? "Print color test photo"
+                        : p.device.media === "na_letter_8.5x11in"
+                          ? "Print test page"
+                          : "Print test label"}
                     </button>
                     <button
                       className="printer-button secondary"
@@ -422,7 +436,10 @@ export function Printers({ userEmail }: { userEmail: string }) {
                       {registered
                         ? "Registered"
                         : device.supported
-                          ? "Monochrome / " + mediaLabel(device) + " supported"
+                          ? modeLabel(device) +
+                            " / " +
+                            mediaLabel(device) +
+                            " supported"
                           : "Setup required"}
                     </p>
                     {!registered && !device.supported && (
@@ -487,8 +504,12 @@ export function Printers({ userEmail }: { userEmail: string }) {
                         : j.kind === "setup"
                           ? "Printer setup"
                           : j.kind === "test"
-                            ? "Test page"
-                            : "Print document"}
+                            ? j.media === "na_5x7_5x7in"
+                              ? "Color test photo"
+                              : "Test page"
+                            : j.media === "na_5x7_5x7in"
+                              ? "Color photo"
+                              : "Print document"}
                     </strong>
                     <p>
                       {new Date(j.created_at).toLocaleString()}{" "}

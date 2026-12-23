@@ -16,6 +16,8 @@ import { printCommand } from "./print.mjs";
 
 import {
   LETTER as media,
+  PHOTO,
+  glossyPhotoReady,
   isLabelPrinter,
   loadedLabelMedia,
   mediaDimensions,
@@ -162,6 +164,26 @@ export function discoveredDevice(uri, attrs, root, config) {
   )
     return null;
   const label = isLabelPrinter(device.model);
+  if (!label && attrs["media-ready"] === PHOTO) {
+    const dpi = directResolution(attrs, PHOTO);
+    const reason = !glossyPhotoReady(attrs)
+      ? "Load 5 × 7 glossy photo paper and confirm the paper settings."
+      : !dpi ||
+          !includes(attrs, "document-format-supported", "image/urf") ||
+          !includes(attrs, "print-color-mode-supported", "color")
+        ? "Color printing requires sRGB Apple Raster support."
+        : !includes(attrs, "sides-supported", "one-sided") ||
+            !/^1(-[1-9]\d*)?$/.test(attrs["copies-supported"])
+          ? "One-sided, single-copy printing required."
+          : null;
+    return {
+      ...device,
+      media: PHOTO,
+      ...(dpi ? { format: "urf-direct", dpi } : { format: "unsupported" }),
+      supported: !reason,
+      ...(reason ? { reason } : {}),
+    };
+  }
   const loaded = label ? loadedLabelMedia(attrs) : media;
   if (loaded) device.media = loaded;
   const urf = includes(attrs, "document-format-supported", "image/urf");
@@ -285,27 +307,28 @@ function stream(attrs, bytes) {
 function pageGeometry(keyword) {
   const d = mediaDimensions(keyword);
   if (!d) throw new Error("Invalid print media");
+  if (keyword === PHOTO) return { w: 360, h: 504, margin: 12 };
   return keyword === media
     ? { w: 612, h: 792, margin: 36 }
     : { w: (d.widthMm * 72) / 25.4, h: (d.heightMm * 72) / 25.4, margin: 12 };
 }
 export function imagePdf(pixels, width, height, keyword = media) {
   const page = pageGeometry(keyword);
+  const landscape = keyword === PHOTO && width > height;
+  const [across, down] = landscape ? [height, width] : [width, height];
   const scale = Math.min(
-      (page.w - 2 * page.margin) / width,
-      (page.h - 2 * page.margin) / height,
-    ),
-    w = width * scale,
-    h = height * scale;
+    (page.w - 2 * page.margin) / across,
+    (page.h - 2 * page.margin) / down,
+  );
+  const w = across * scale,
+    h = down * scale;
+  const x = (page.w - w) / 2,
+    y = (page.h - h) / 2;
+  // Quarter-turn landscape photos around the lower right of the fitted box.
+  const matrix = landscape ? [0, h, -w, 0, x + w, y] : [w, 0, 0, h, x, y];
   const commands = Buffer.from(
     "q " +
-      w.toFixed(3) +
-      " 0 0 " +
-      h.toFixed(3) +
-      " " +
-      ((page.w - w) / 2).toFixed(3) +
-      " " +
-      ((page.h - h) / 2).toFixed(3) +
+      matrix.map((n) => (n === 0 ? "0" : n.toFixed(3))).join(" ") +
       " cm /Im0 Do Q",
   );
   return pdfObjects([
@@ -321,7 +344,9 @@ export function imagePdf(pixels, width, height, keyword = media) {
         width +
         " /Height " +
         height +
-        " /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+        " /ColorSpace /" +
+        (keyword === PHOTO ? "DeviceRGB" : "DeviceGray") +
+        " /BitsPerComponent 8 /Filter /FlateDecode",
       deflateSync(pixels),
     ),
     stream("", commands),
@@ -329,6 +354,13 @@ export function imagePdf(pixels, width, height, keyword = media) {
 }
 export function testPdf(keyword = media) {
   const page = pageGeometry(keyword);
+  if (keyword === PHOTO)
+    return imagePdf(
+      Buffer.from([255, 0, 0, 0, 255, 0, 0, 0, 255]),
+      3,
+      1,
+      PHOTO,
+    );
   const text = Buffer.from(
     keyword === media
       ? "0 g BT /F1 22 Tf 54 730 Td (Relay printer test) Tj ET 1 w 54 700 m 558 700 l S"
@@ -351,27 +383,34 @@ export function testPdf(keyword = media) {
   ]);
 }
 export async function preparePdf(input, mime, output, keyword = media) {
-  if (mime === "application/pdf") {
+  if (mime === "application/pdf" && keyword !== PHOTO) {
     writeFileSync(output, readFileSync(input), { mode: 0o600 });
     return;
   }
   if (!["image/png", "image/jpeg", "image/webp"].includes(mime))
     throw new Error("Unsupported print file");
   const { default: sharp } = await import("sharp");
-  const { data, info } = await sharp(input, { limitInputPixels: 25_000_000 })
-    .rotate()
-    .flatten({ background: "white" })
-    .resize({
-      width: 2400,
-      height: 2400,
-      fit: "inside",
-      withoutEnlargement: true,
-    })
-    .greyscale()
-    .toColourspace("b-w")
+  const image = sharp(input, { limitInputPixels: 25_000_000 });
+  if (keyword === PHOTO) {
+    const meta = await image.metadata();
+    if ("image/" + meta.format !== mime || (meta.pages ?? 1) !== 1)
+      throw new Error("Expected one matching photo");
+  }
+  const pipeline = image.rotate().flatten({ background: "white" }).resize({
+    width: 2400,
+    height: 2400,
+    fit: "inside",
+    withoutEnlargement: true,
+  });
+  const { data, info } = await (
+    keyword === PHOTO
+      ? pipeline.toColourspace("srgb")
+      : pipeline.greyscale().toColourspace("b-w")
+  )
     .raw()
     .toBuffer({ resolveWithObject: true });
-  if (info.channels !== 1) throw new Error("Cannot verify grayscale image");
+  if (info.channels !== (keyword === PHOTO ? 3 : 1))
+    throw new Error("Cannot verify image channels");
   writeFileSync(output, imagePdf(data, info.width, info.height, keyword), {
     mode: 0o600,
   });
@@ -418,6 +457,7 @@ export async function setupPrinter(
             bundle: config.bundle,
             printers: [p],
             maxPages: 1,
+            photo: variant.media === PHOTO,
           });
           if (result.status !== "validated") throw new Error("Not validated");
           return { ...variant, supported: true };
@@ -461,7 +501,10 @@ async function execute(root, request) {
     !uuid.test(device.uuid) ||
     !mediaDimensions(device.media) ||
     (device.media !== media &&
-      (!isLabelPrinter(device.model) || device.format !== "urf-direct")) ||
+      ((device.media === PHOTO
+        ? isLabelPrinter(device.model)
+        : !isLabelPrinter(device.model)) ||
+        device.format !== "urf-direct")) ||
     !["pdf", "urf", "urf-direct"].includes(device.format)
   )
     throw new Error("Invalid verified printer");
@@ -484,6 +527,7 @@ async function execute(root, request) {
   const selected = {
     bundle: config.bundle,
     printers: [p],
+    photo: device.media === PHOTO,
     maxPages: device.media === media ? 100 : 1,
   };
   if (request.action === "prepare") {

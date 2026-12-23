@@ -77,6 +77,11 @@ export type Task = {
   created_at: string;
   updated_at: string;
   task_attachments: TaskAttachment[];
+  site_attachment_metadata?: {
+    file_name: string;
+    mime_type: string;
+    byte_size: number;
+  }[];
   runs: Run[];
 };
 

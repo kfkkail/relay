@@ -317,12 +317,15 @@ export function printCommand(
   args,
   root = realpathSync("."),
   run = execFileSync,
+  configuration,
 ) {
   const [action, target, path] = args;
   const config = join(root, ".relay/printers.json");
-  const { bundle = false, printers = [] } = existsSync(config)
-    ? JSON.parse(readFileSync(workspaceFile(root, config), "utf8"))
-    : {};
+  const { bundle = false, printers = [] } =
+    configuration ??
+    (existsSync(config)
+      ? JSON.parse(readFileSync(workspaceFile(root, config), "utf8"))
+      : {});
   const env = toolEnvironment(root, bundle);
   const opts = {
     env,
@@ -341,8 +344,12 @@ export function printCommand(
     ];
   }
   const inspect = action === "inspect" && args.length === 2;
+  const status =
+    action === "status" && args.length === 3 && /^[1-9]\d{0,15}$/.test(path);
   requireValue(
-    inspect || (["check", "--print"].includes(action) && args.length === 3),
+    inspect ||
+      status ||
+      (["check", "--print"].includes(action) && args.length === 3),
     "Use discover, inspect URI, check ALIAS PDF or --print ALIAS PDF",
   );
   const p = inspect ? { uri: endpoint(target) } : select(printers, target);
@@ -385,10 +392,39 @@ export function printCommand(
       "ATTR keyword requested-attributes " + requested.join(","),
     );
     if (inspect) return attrs;
+    if (status) {
+      requireValue(
+        attrs["printer-uuid"] === p.uuid &&
+          attrs["printer-make-and-model"] === p.model,
+        "Printer identity mismatch",
+      );
+      const job = request(
+        "Get-Job-Attributes",
+        "ATTR integer job-id " +
+          path +
+          "\n ATTR keyword requested-attributes job-id,job-state,job-impressions-completed",
+      );
+      requireValue(job["job-id"] === path, "Job identity mismatch");
+      const state = job["job-state"];
+      return {
+        status:
+          state === "completed" || state === "9"
+            ? "completed"
+            : ["canceled", "aborted", "7", "8"].includes(state)
+              ? "failed"
+              : "accepted",
+        jobId: path,
+      };
+    }
     const options = jobOptions(p, attrs);
     const pdf = workspaceFile(root, path);
     ghostscriptEnvironment(root, env, bundle);
     const pages = validatePdf(pdf, { ...env, TMPDIR: dir }, run);
+    if (configuration?.maxPages)
+      requireValue(
+        pages <= configuration.maxPages,
+        "Document exceeds the native print page limit",
+      );
     request("Validate-Job", options);
     const file = p.ppd
       ? render(root, dir, p, pdf, pages, env, bundle, run)

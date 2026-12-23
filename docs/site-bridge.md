@@ -58,3 +58,11 @@ An upload creates a new ID. If its response is lost, repeat that upload before s
 3. Update and restart a Codex worker with `RELAY_CODEX_WORKSPACE` set. Only the Codex backend advertises `site_files`. Verify a PNG and PDF by comparing the worker's reported sizes and digests with the originals before enabling the Site changes. Disable file submission on the Site first if rolling back. Drain outstanding file tasks and retain cleanup until storage is empty.
 
 The worker downloads through its bearer-authenticated active run route. The task prompt includes only a JSON file list with path, sanitized display name, MIME type, byte count and digest. Use the verified path directly for an explicitly requested operation such as the separate [IPP helper](https://github.com/kfkkail/relay/pull/143). No print operation is automatic. Private workspace directories named `.relay-input-*` are removed on success and failure. After a hard kill, review stale directories with workers stopped. The workspace is shared by runs under the same OS identity.
+
+## Native printing
+
+The printer management feature adds owner-scoped `get_printers`,
+`print_document`, and `get_print_status` operations. See
+[native printer management](native-printers.md#site-bridge-tools) for their
+exact JSON schemas and rollout requirements. These operations use a native worker
+queue rather than an agent task.

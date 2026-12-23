@@ -1,0 +1,352 @@
+// Child process isolates blocking print utilities from the worker scheduler.
+import {
+  readFileSync,
+  readdirSync,
+  existsSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve, relative, sep } from "node:path";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { deflateSync } from "node:zlib";
+import { pathToFileURL } from "node:url";
+import { printCommand } from "./print.mjs";
+
+const media = "na_letter_8.5x11in";
+const uuid = /^urn:uuid:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const includes = (attrs, key, value) =>
+  attrs[key]?.split(/,\s*/).includes(value);
+export function privateIPv4(s) {
+  if (isIP(s) !== 4) return false;
+  const [a, b] = s.split(".").map(Number);
+  return (
+    a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+  );
+}
+export async function localEndpoint(value, resolveHost = lookup) {
+  const u = new URL(value);
+  if (
+    !["ipp:", "ipps:"].includes(u.protocol) ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash ||
+    !/^\/[A-Za-z0-9._~/%-]+$/.test(u.pathname) ||
+    (u.port && u.port !== "631")
+  )
+    throw new Error("Unsupported local IPP endpoint");
+  const records = isIP(u.hostname)
+    ? [{ address: u.hostname }]
+    : await resolveHost(u.hostname, { all: true, family: 4 });
+  if (!records.length || records.some((r) => !privateIPv4(r.address)))
+    throw new Error("Printer is not a private IPv4 endpoint");
+  // Pin the resolved address; do not let DNS change between inspection and submission.
+  return u.protocol + "//" + records[0].address + ":631" + u.pathname;
+}
+function readConfig(root) {
+  const file = join(root, ".relay/printers.json");
+  const config =
+    existsSync(file) && realpathSync(file) === file
+      ? JSON.parse(readFileSync(file, "utf8"))
+      : {};
+  return {
+    ...config,
+    bundle:
+      config.bundle === true ||
+      (config.bundle === undefined &&
+        existsSync(join(root, ".relay-print/usr/bin/ipptool")) &&
+        existsSync(join(root, ".relay-print/usr/bin/gs"))),
+    printers: Array.isArray(config.printers) ? config.printers : [],
+  };
+}
+function localFile(root, p) {
+  try {
+    const file = realpathSync(resolve(root, p));
+    return file.startsWith(root + sep) && statSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+function normalize(s) {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .replace(/series$/, "");
+}
+function trustedPpd(root, config, device) {
+  const old = config.printers.find(
+    (p) =>
+      p.uuid === device.uuid &&
+      p.model === device.model &&
+      p.ppd &&
+      p.pageSize === "Letter",
+  );
+  if (old && localFile(root, old.ppd)) return old.ppd;
+  // Only look at pre-provisioned local profiles. Never download or accept paths from the cloud.
+  const dir = join(root, ".relay-print/etc/cups/ppd");
+  if (!existsSync(dir)) return null;
+  const matches = readdirSync(dir)
+    .filter((p) => p.endsWith(".ppd"))
+    .map((p) => localFile(root, join(dir, p)))
+    .filter(Boolean)
+    .filter((p) => {
+      const content = readFileSync(p, "utf8");
+      const models = [
+        ...content.matchAll(/^\*(?:ModelName|NickName):\s*"([^"]+)"/gm),
+      ].map((x) => normalize(x[1]));
+      return (
+        models.includes(normalize(device.model)) &&
+        /^\*ColorModel\s+Gray\b/m.test(content) &&
+        /^\*PageSize\s+Letter\b/m.test(content)
+      );
+    });
+  return matches.length === 1 ? relative(root, matches[0]) : null;
+}
+export function discoveredDevice(uri, attrs, root, config) {
+  const device = {
+    uri,
+    uuid: attrs["printer-uuid"],
+    model: attrs["printer-make-and-model"],
+    media,
+  };
+  if (
+    !uuid.test(device.uuid ?? "") ||
+    typeof device.model !== "string" ||
+    !device.model ||
+    device.model.length > 255
+  )
+    return null;
+  const common =
+    includes(attrs, "media-ready", media) &&
+    includes(attrs, "print-color-mode-supported", "monochrome") &&
+    includes(attrs, "sides-supported", "one-sided") &&
+    /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]);
+  const format = includes(attrs, "document-format-supported", "application/pdf")
+    ? "pdf"
+    : includes(attrs, "document-format-supported", "image/urf") &&
+        trustedPpd(root, config, device)
+      ? "urf"
+      : "unsupported";
+  return {
+    ...device,
+    format,
+    supported: Boolean(common && format !== "unsupported"),
+  };
+}
+export async function discover(
+  root,
+  config,
+  command = printCommand,
+  pin = localEndpoint,
+) {
+  let found = [];
+  try {
+    found = command(["discover"], root, undefined, config);
+  } catch {
+    /* trusted existing local configs can still be inspected */
+  }
+  const endpoints = [
+    ...new Set([...found, ...config.printers.map((p) => p.uri)]),
+  ].slice(0, 12);
+  const devices = [];
+  for (const endpoint of endpoints) {
+    try {
+      const uri = await pin(endpoint);
+      const device = discoveredDevice(
+        uri,
+        command(["inspect", uri], root, undefined, config),
+        root,
+        config,
+      );
+      if (device && !devices.some((p) => p.uuid === device.uuid))
+        devices.push(device);
+    } catch {
+      /* no usable printer at this endpoint */
+    }
+  }
+  return devices;
+}
+function pdfObjects(objects) {
+  const chunks = [Buffer.from("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n", "latin1")];
+  let offset = chunks[0].length;
+  const offsets = [];
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(offset);
+    const item = Buffer.concat([
+      Buffer.from(i + 1 + " 0 obj\n"),
+      Buffer.isBuffer(objects[i]) ? objects[i] : Buffer.from(objects[i]),
+      Buffer.from("\nendobj\n"),
+    ]);
+    chunks.push(item);
+    offset += item.length;
+  }
+  chunks.push(
+    Buffer.from(
+      "xref\n0 " +
+        (objects.length + 1) +
+        "\n0000000000 65535 f \n" +
+        offsets
+          .map((x) => String(x).padStart(10, "0") + " 00000 n \n")
+          .join("") +
+        "trailer\n<< /Size " +
+        (objects.length + 1) +
+        " /Root 1 0 R >>\nstartxref\n" +
+        offset +
+        "\n%%EOF\n",
+    ),
+  );
+  return Buffer.concat(chunks);
+}
+function stream(attrs, bytes) {
+  return Buffer.concat([
+    Buffer.from("<< " + attrs + " /Length " + bytes.length + " >>\nstream\n"),
+    bytes,
+    Buffer.from("\nendstream"),
+  ]);
+}
+export function imagePdf(pixels, width, height) {
+  const scale = Math.min(540 / width, 720 / height),
+    w = width * scale,
+    h = height * scale;
+  const commands = Buffer.from(
+    "q " +
+      w.toFixed(3) +
+      " 0 0 " +
+      h.toFixed(3) +
+      " " +
+      ((612 - w) / 2).toFixed(3) +
+      " " +
+      ((792 - h) / 2).toFixed(3) +
+      " cm /Im0 Do Q",
+  );
+  return pdfObjects([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>",
+    stream(
+      "/Type /XObject /Subtype /Image /Width " +
+        width +
+        " /Height " +
+        height +
+        " /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+      deflateSync(pixels),
+    ),
+    stream("", commands),
+  ]);
+}
+export function testPdf() {
+  const text = Buffer.from(
+    "0 g BT /F1 22 Tf 54 730 Td (Relay printer test) Tj ET 1 w 54 700 m 558 700 l S",
+  );
+  return pdfObjects([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    stream("", text),
+  ]);
+}
+export async function preparePdf(input, mime, output) {
+  if (mime === "application/pdf") {
+    writeFileSync(output, readFileSync(input), { mode: 0o600 });
+    return;
+  }
+  if (!["image/png", "image/jpeg", "image/webp"].includes(mime))
+    throw new Error("Unsupported print file");
+  const { default: sharp } = await import("sharp");
+  const { data, info } = await sharp(input, { limitInputPixels: 25_000_000 })
+    .rotate()
+    .flatten({ background: "white" })
+    .resize({
+      width: 2400,
+      height: 2400,
+      fit: "inside",
+      withoutEnlargement: true,
+    })
+    .greyscale()
+    .toColourspace("b-w")
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  if (info.channels !== 1) throw new Error("Cannot verify grayscale image");
+  writeFileSync(output, imagePdf(data, info.width, info.height), {
+    mode: 0o600,
+  });
+}
+async function execute(root, request) {
+  const config = readConfig(root);
+  if (request.action === "discover") return discover(root, config);
+  const device = request.printer;
+  if (
+    !device ||
+    !uuid.test(device.uuid) ||
+    device.media !== media ||
+    !["pdf", "urf"].includes(device.format)
+  )
+    throw new Error("Invalid verified printer");
+  const uri = await localEndpoint(device.uri);
+  if (uri !== device.uri)
+    throw new Error("Printer address changed; discover again");
+  const p = {
+    alias: "selected",
+    uri,
+    uuid: device.uuid,
+    model: device.model,
+    media,
+  };
+  if (device.format === "urf") {
+    p.ppd = trustedPpd(root, config, device);
+    p.pageSize = "Letter";
+    if (!p.ppd) throw new Error("Trusted grayscale Letter PPD required");
+  }
+  const selected = { bundle: config.bundle, printers: [p], maxPages: 100 };
+  if (request.action === "prepare") {
+    if (request.kind === "test")
+      writeFileSync(request.pdf, testPdf(), { mode: 0o600 });
+    else await preparePdf(request.input, request.mime, request.pdf);
+    return printCommand(
+      ["check", "selected", request.pdf],
+      root,
+      undefined,
+      selected,
+    );
+  }
+  if (request.action === "print")
+    return printCommand(
+      ["--print", "selected", request.pdf],
+      root,
+      undefined,
+      selected,
+    );
+  if (request.action === "status")
+    return printCommand(
+      ["status", "selected", request.jobId],
+      root,
+      undefined,
+      selected,
+    );
+  throw new Error("Unsupported native printer operation");
+}
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  try {
+    const root = realpathSync(process.argv[2]);
+    const file = localFile(root, process.argv[3]);
+    if (!file) throw new Error("Missing local job input");
+    console.log(
+      JSON.stringify(
+        await execute(root, JSON.parse(readFileSync(file, "utf8"))),
+      ),
+    );
+  } catch (error) {
+    console.error(
+      error instanceof Error
+        ? error.message.slice(0, 300)
+        : "Printer operation failed",
+    );
+    process.exitCode = 1;
+  }
+}

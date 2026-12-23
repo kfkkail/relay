@@ -1,3 +1,4 @@
+import { printerCapabilities, runPrinterJob } from "./native-printers.mjs";
 import { progressReporter } from "./chat-progress.mjs";
 import { CHAT_CONTRACT } from "./chat-contract.mjs";
 import { createChatLatency } from "./chat-latency.mjs";
@@ -77,6 +78,7 @@ while (!stopping) {
           body: JSON.stringify({
             capabilities: [
               ...vehicleCapabilities(),
+              ...printerCapabilities(),
               ...(taskRunner.backend === "codex" ? ["site_files"] : []),
             ],
             chat: true,
@@ -137,6 +139,10 @@ console.log("Relay worker stopped");
 async function processClaimedRun(claimed) {
   const { run, task, attachments = [] } = claimed;
   console.log(`Claimed run ${run.id} (attempt ${run.attempt})`);
+  if (run.job_kind === "native_printer") {
+    await runPrinterJob(claimed.printerJob, relayRequest, relayDownload);
+    return;
+  }
   let attachmentDirectory;
   const latency = task?.conversation ? createChatLatency(run.id) : null;
   const progress = task?.conversation

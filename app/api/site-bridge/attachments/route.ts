@@ -76,13 +76,11 @@ export async function POST(request: Request) {
       request_id: task,
     });
     if (reserved.error) return fail(503);
-    const uploaded = await db.storage
-      .from(bucket)
-      .upload(id, bytes, {
-        contentType: type,
-        upsert: false,
-        cacheControl: "0",
-      });
+    const uploaded = await db.storage.from(bucket).upload(id, bytes, {
+      contentType: type,
+      upsert: false,
+      cacheControl: "0",
+    });
     if (uploaded.error) return fail(503);
     const ready = await db
       .from("site_uploads")

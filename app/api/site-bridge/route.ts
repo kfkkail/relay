@@ -44,6 +44,8 @@ export async function POST(request: Request) {
               alias: p.alias,
               model: p.device.model,
               worker_id: p.worker_id,
+              supported: p.device.supported === true,
+              reason: p.device.reason ?? null,
               mode: "monochrome",
               media: "Letter",
             })),

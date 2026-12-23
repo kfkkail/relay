@@ -1,5 +1,5 @@
 import { it, expect, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -9,6 +9,9 @@ import {
   imagePdf,
   testPdf,
   discoveredDevice,
+  trustedPpd,
+  setupPrinter,
+  discover,
 } from "./native-printer-child.mjs";
 it("restricts endpoints to private IPv4 and pins DNS", async () => {
   expect(
@@ -29,7 +32,7 @@ it("restricts endpoints to private IPv4 and pins DNS", async () => {
     ]),
   ).rejects.toThrow();
 });
-it("renders a single letter grayscale PDF and does not register unsupported printers", () => {
+it("renders a single letter grayscale PDF and reports unsupported printers without hiding their identity", () => {
   expect(imagePdf(Buffer.from([0, 255]), 2, 1).toString("latin1")).toContain(
     "/DeviceGray",
   );
@@ -122,4 +125,135 @@ it("records confirmed job ID without involving Codex", async () =>
       status: "completed",
       job_id: "25",
     });
+  }));
+
+const office = {
+  uri: "ipp://192.168.50.123:631/ipp/print",
+  uuid: "urn:uuid:11111111-2222-3333-4444-555555555555",
+  model: "EPSON WF-3720 Series",
+  media: "na_letter_8.5x11in",
+  supported: false,
+  format: "unsupported",
+};
+const attributes = {
+  "printer-uuid": office.uuid,
+  "printer-make-and-model": office.model,
+  "document-format-supported": "image/urf",
+  "media-ready": office.media,
+  "print-color-mode-supported": "monochrome",
+  "sides-supported": "one-sided",
+  "copies-supported": "1-99",
+};
+const profile =
+  '*NickName: "EPSON WF-3720 Series, driverless, cups-filters 1.28"\n*ColorModel Gray/Grayscale: ""\n*PageSize Letter/Letter: ""\n';
+it("recognizes a retained local driver even after its temporary alias is removed", async () =>
+  fixture(async ({ workspace }) => {
+    await mkdir(join(workspace, ".relay"), { recursive: true });
+    const config = { printers: [] };
+    expect(
+      discoveredDevice(office.uri, attributes, workspace, config),
+    ).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining("PPD"),
+    });
+    await writeFile(join(workspace, ".relay", "office.ppd"), profile);
+    expect(trustedPpd(workspace, config, office)).toBe(".relay/office.ppd");
+    expect(
+      discoveredDevice(office.uri, attributes, workspace, config),
+    ).toMatchObject({ supported: true, format: "urf" });
+    expect(
+      trustedPpd(workspace, config, {
+        ...office,
+        model: "EPSON WF-3721 Series",
+      }),
+    ).toBeNull();
+    await writeFile(
+      join(workspace, ".relay", "other.ppd"),
+      profile + "*Comment: different",
+    );
+    expect(trustedPpd(workspace, config, office)).toBeNull();
+  }));
+it("setup prefers verified IPPS and proves local rendering without printing", async () =>
+  fixture(async ({ workspace }) => {
+    await mkdir(join(workspace, ".relay"), { recursive: true });
+    await writeFile(join(workspace, ".relay", "office.ppd"), profile);
+    const command = vi.fn((args, _root, _run, config) => {
+      if (args[0] === "inspect") return attributes;
+      expect(config.printers[0].ppd).toBe(".relay/office.ppd");
+      return { status: "validated" };
+    });
+    const config = { printers: [] };
+    const verified = await setupPrinter(
+      workspace,
+      config,
+      office,
+      join(workspace, "test.pdf"),
+      command,
+    );
+    expect(verified).toMatchObject({
+      supported: true,
+      format: "urf",
+      uri: office.uri.replace("ipp:", "ipps:"),
+    });
+    expect(command.mock.calls.map((c) => c[0][0])).toEqual([
+      "inspect",
+      "check",
+    ]);
+    const wrong = await setupPrinter(
+      workspace,
+      config,
+      office,
+      join(workspace, "test.pdf"),
+      () => ({
+        ...attributes,
+        "printer-uuid": "urn:uuid:99999999-2222-3333-4444-555555555555",
+      }),
+    );
+    expect(wrong).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining("identity"),
+    });
+    const invalid = await setupPrinter(
+      workspace,
+      config,
+      office,
+      join(workspace, "test.pdf"),
+      (args) => {
+        if (args[0] === "inspect") return attributes;
+        throw Error("broken renderer");
+      },
+    );
+    expect(invalid).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining("preflight"),
+    });
+  }));
+it("discovery prefers a supported endpoint over the same unsupported identity", async () =>
+  fixture(async ({ workspace }) => {
+    const command = (args) =>
+      args[0] === "discover"
+        ? [office.uri, office.uri.replace("ipp:", "ipps:")]
+        : args[1].startsWith("ipps:")
+          ? attributes
+          : { ...attributes, "document-format-supported": "application/pdf" };
+    const devices = await discover(workspace, { printers: [] }, command);
+    expect(devices).toHaveLength(1);
+    expect(devices[0]).toMatchObject({ supported: true, format: "pdf" });
+  }));
+it("setup worker records readiness and never asks for print authorization", async () =>
+  fixture(async ({ workspace, job }) => {
+    const request = vi.fn(async () => ({}));
+    const invoke = vi.fn(async () => office);
+    await runPrinterJob(
+      { ...job, kind: "setup", printer: office },
+      request,
+      vi.fn(),
+      { workspace, invoke },
+    );
+    expect(invoke.mock.calls.map((c) => c[0].action)).toEqual(["setup"]);
+    expect(JSON.parse(request.mock.calls[0][1].body)).toMatchObject({
+      action: "setup",
+      device: office,
+    });
+    expect(request).toHaveBeenCalledTimes(1);
   }));

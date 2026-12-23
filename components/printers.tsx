@@ -9,6 +9,7 @@ type Device = {
   media: string;
   supported: boolean;
   format: string;
+  reason?: string;
 };
 type Registered = {
   id: string;
@@ -215,9 +216,23 @@ export function Printers({ userEmail }: { userEmail: string }) {
                     <dd>{w?.name ?? "Unknown worker"}</dd>
                     <dt>Defaults</dt>
                     <dd>Monochrome · Letter · One-sided</dd>
+                    <dt>Status</dt>
+                    <dd>
+                      {p.device.supported ? "Ready to print" : "Setup required"}
+                    </dd>
                     <dt>Format</dt>
-                    <dd>{p.device.format.toUpperCase()}</dd>
+                    <dd>
+                      {p.device.format === "unsupported"
+                        ? "Not verified"
+                        : p.device.format.toUpperCase()}
+                    </dd>
                   </dl>
+                  {!p.device.supported && (
+                    <p className="printer-muted">
+                      {p.device.reason ||
+                        "Check the local printer driver and settings."}
+                    </p>
+                  )}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -250,9 +265,42 @@ export function Printers({ userEmail }: { userEmail: string }) {
                   </form>
                   <div className="printer-actions">
                     <button
+                      className="printer-button secondary"
+                      disabled={
+                        busy ||
+                        !w ||
+                        !workerOnline(w, now) ||
+                        data.jobs.some(
+                          (j) =>
+                            j.printer_id === p.id &&
+                            ["queued", "working", "submitting"].includes(
+                              j.status,
+                            ),
+                        )
+                      }
+                      onClick={() =>
+                        void action(
+                          { action: "setup", printer_id: p.id },
+                          "setup:" + p.id,
+                        )
+                      }
+                    >
+                      {data.jobs.some(
+                        (j) =>
+                          j.printer_id === p.id &&
+                          j.kind === "setup" &&
+                          ["queued", "working"].includes(j.status),
+                      )
+                        ? "Checking setup…"
+                        : p.device.supported
+                          ? "Recheck setup"
+                          : "Set up printer"}
+                    </button>
+                    <button
                       className="printer-button"
                       disabled={
                         busy ||
+                        !p.device.supported ||
                         !w ||
                         !workerOnline(w, now) ||
                         data.jobs.some(
@@ -340,8 +388,8 @@ export function Printers({ userEmail }: { userEmail: string }) {
             <div className="printer-grid">
               {(latestDiscovery.result?.devices ?? []).length === 0 ? (
                 <p>
-                  No compatible network printers discovered. Check the worker’s
-                  local network and IPP utilities.
+                  No network printers discovered. Check the worker’s local
+                  network and IPP utilities.
                 </p>
               ) : null}
               {latestDiscovery.result?.devices?.map((device, i) => {
@@ -359,9 +407,15 @@ export function Printers({ userEmail }: { userEmail: string }) {
                         ? "Registered"
                         : device.supported
                           ? "Monochrome / Letter supported"
-                          : "Unsupported or missing trusted print driver"}
+                          : "Setup required"}
                     </p>
-                    {!registered && device.supported && (
+                    {!registered && !device.supported && (
+                      <p className="printer-muted">
+                        {device.reason ||
+                          "Register an alias, then run printer setup."}
+                      </p>
+                    )}
+                    {!registered && (
                       <form
                         className="printer-form"
                         onSubmit={(e) => {
@@ -390,7 +444,9 @@ export function Printers({ userEmail }: { userEmail: string }) {
                           />
                         </label>
                         <button disabled={busy} className="printer-button">
-                          Register printer
+                          {device.supported
+                            ? "Register printer"
+                            : "Register alias"}
                         </button>
                       </form>
                     )}
@@ -412,9 +468,11 @@ export function Printers({ userEmail }: { userEmail: string }) {
                     <strong>
                       {j.kind === "discover"
                         ? "Printer discovery"
-                        : j.kind === "test"
-                          ? "Test page"
-                          : "Print document"}
+                        : j.kind === "setup"
+                          ? "Printer setup"
+                          : j.kind === "test"
+                            ? "Test page"
+                            : "Print document"}
                     </strong>
                     <p>
                       {new Date(j.created_at).toLocaleString()}{" "}

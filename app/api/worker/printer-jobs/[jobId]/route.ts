@@ -12,6 +12,13 @@ const bodySchema = z.discriminatedUnion("action", [
     .strict(),
   z
     .object({
+      action: z.literal("setup"),
+      device: deviceSchema,
+      message: z.string().max(500),
+    })
+    .strict(),
+  z
+    .object({
       action: z.literal("result"),
       status: z.enum(["accepted", "completed", "failed", "uncertain"]),
       message: z.string().max(500),
@@ -43,6 +50,18 @@ export async function POST(
         throw new ApiError("Printer job is no longer available.", 409);
       return Response.json({ authorized: true });
     }
+    if (body.action === "setup") {
+      const { data, error } = await db.rpc("finish_printer_setup", {
+        p_worker: worker.id,
+        p_job: jobId,
+        p_device: body.device,
+        p_message: body.message,
+      });
+      if (error) throw new ApiError("Could not save printer setup.", 503);
+      if (data !== true)
+        throw new ApiError("Printer setup no longer available.", 409);
+      return Response.json({ recorded: true });
+    }
     const { data: job, error: readError } = await db
       .from("printer_jobs")
       .select("id,kind,status")
@@ -62,7 +81,9 @@ export async function POST(
       status = body.status;
       if (
         (status === "accepted" || status === "completed") &&
-        (job.kind === "discover" || job.status !== "submitting" || !body.job_id)
+        (!["test", "print"].includes(job.kind) ||
+          job.status !== "submitting" ||
+          !body.job_id)
       )
         throw new ApiError("Invalid submission result.", 409);
       if (job.status === "submitting" && status === "failed")

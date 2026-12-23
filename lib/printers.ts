@@ -3,7 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { ApiError } from "@/lib/api-error";
 
 export const printerId = z.uuid();
-const alias = z
+export const printerAlias = z
   .string()
   .trim()
   .regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/);
@@ -73,11 +73,15 @@ export const printerAction = z.discriminatedUnion("action", [
       action: z.literal("register"),
       discovery_id: printerId,
       candidate: z.number().int().min(0).max(31),
-      alias,
+      alias: printerAlias,
     })
     .strict(),
   z
-    .object({ action: z.literal("rename"), printer_id: printerId, alias })
+    .object({
+      action: z.literal("rename"),
+      printer_id: printerId,
+      alias: printerAlias,
+    })
     .strict(),
   z.object({ action: z.literal("remove"), printer_id: printerId }).strict(),
   z
@@ -153,7 +157,7 @@ export async function queuePrinter(
     file?: string;
   },
 ) {
-  const { data, error } = await createAdminClient().rpc("queue_printer_job", {
+  const result = await createAdminClient().rpc("queue_printer_job", {
     p_owner: owner,
     p_id: input.id,
     p_worker: input.worker ?? null,
@@ -161,6 +165,27 @@ export async function queuePrinter(
     p_printer: input.printer ?? null,
     p_file: input.file ?? null,
   });
+  return printerQueueResult(input.id, result);
+}
+
+export async function queuePrinterByAlias(
+  owner: string,
+  input: { id: string; kind: "print" | "photo"; alias: string; file: string },
+) {
+  const result = await createAdminClient().rpc("queue_printer_job_by_alias", {
+    p_owner: owner,
+    p_id: input.id,
+    p_kind: input.kind,
+    p_alias: input.alias,
+    p_file: input.file,
+  });
+  return printerQueueResult(input.id, result);
+}
+
+function printerQueueResult(
+  id: string,
+  { data, error }: { data: unknown; error: { message: string } | null },
+) {
   if (error?.message === "Request ID already used")
     throw new ApiError("Request ID already used.", 409);
   if (
@@ -173,7 +198,7 @@ export async function queuePrinter(
       "Printer setup required. Open Settings → Printers.",
       409,
     );
-  if (error || data !== input.id.toLowerCase())
+  if (error || data !== id.toLowerCase())
     throw new ApiError(
       "Submission outcome unknown. Retry using the same request ID.",
       503,

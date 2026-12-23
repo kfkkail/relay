@@ -114,3 +114,20 @@ it("returns native print jobs without an agent task to capable workers only", as
     printerJob: { id: "printer-job", kind: "print" },
   });
 });
+
+it("never claims an agent run for a dedicated priority print slot", async () => {
+  mocks.rpc.mockResolvedValueOnce({ data: null, error: null });
+  const response = await POST(
+    new Request("https://relay.example/api/worker/runs/claim", {
+      method: "POST",
+      body: JSON.stringify({
+        capabilities: ["native_printers"],
+        native_only: true,
+      }),
+    }),
+  );
+  expect(response.status).toBe(204);
+  expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith("claim_printer_job", {
+    p_worker: "worker",
+  });
+});

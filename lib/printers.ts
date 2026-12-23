@@ -8,8 +8,8 @@ const alias = z
   .string()
   .trim()
   .regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/);
-export const aliasPrint = z.strictObject({
-  printer_alias: alias,
+const printSettings = z.strictObject({
+  printer_alias: alias.optional(),
   mode: z.literal("monochrome"),
   copies: z.literal(1).optional(),
   sides: z.literal("one-sided").optional(),
@@ -29,11 +29,33 @@ export const aliasPrint = z.strictObject({
   line_art: z.boolean().optional(),
 });
 
-export const stagedPrint = aliasPrint.extend({
-  tool: z.literal("print_document"),
-  request_id: printerId,
-  attachment_id: printerId,
-});
+// A missing target means a standard Letter document. Never reinterpret a
+// supplied alias or route specialty stock to the document default.
+function documentTarget<T extends z.infer<typeof printSettings>>(
+  input: T,
+  ctx: z.RefinementCtx,
+) {
+  if (input.printer_alias !== undefined)
+    return { ...input, printer_alias: input.printer_alias };
+  const media = "na_letter_8.5x11in";
+  if (input.media !== undefined && input.media !== media) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Specify a printer for non-Letter media.",
+    });
+    return z.NEVER;
+  }
+  return { ...input, printer_alias: "Office", media };
+}
+
+export const aliasPrint = printSettings.transform(documentTarget);
+export const stagedPrint = printSettings
+  .extend({
+    tool: z.literal("print_document"),
+    request_id: printerId,
+    attachment_id: printerId,
+  })
+  .transform(documentTarget);
 
 export async function queueAliasPrint(
   owner: string,
@@ -182,15 +204,30 @@ const selectJob =
   "id,worker_id,kind,printer_id,media:printer_snapshot->>media,status,result,created_at,started_at,finished_at";
 const selectPublicPrinter = "id,worker_id,alias,device,updated_at";
 
+function registeredPrinters(
+  db: ReturnType<typeof createAdminClient>,
+  owner: string,
+) {
+  return db
+    .from("printers")
+    .select(selectPublicPrinter)
+    .eq("user_id", owner)
+    .eq("enabled", true)
+    .order("alias");
+}
+
+// The connector retries this read once. Keep it independent of job history
+// and worker heartbeats, and never convert a failed query to an empty list.
+export async function listRegisteredPrinters(owner: string) {
+  const { data, error } = await registeredPrinters(createAdminClient(), owner);
+  if (error || !data) throw new ApiError("Printer registry unavailable.", 503);
+  return data;
+}
+
 export async function getPrinterDashboard(owner: string) {
   const db = createAdminClient();
   const [printers, workers, jobs] = await Promise.all([
-    db
-      .from("printers")
-      .select(selectPublicPrinter)
-      .eq("user_id", owner)
-      .eq("enabled", true)
-      .order("alias"),
+    registeredPrinters(db, owner),
     db
       .from("workers")
       .select("id,name,last_seen_at,printer_capable_at")

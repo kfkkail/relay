@@ -42,6 +42,82 @@ describe("Site bridge", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it("defaults to Office with three registrations and no local file", async () => {
+    const printers = ["Labels", "Office", "Pictures"].map((alias) => ({
+      alias,
+      device: {
+        model: "Example",
+        supported: true,
+        media: "na_letter_8.5x11in",
+      },
+    }));
+    db.order.mockResolvedValueOnce({ data: printers, error: null });
+    const response = await POST(request({ tool: "get_printers" }));
+    expect((await response.json()).data).toMatchObject(
+      printers.map(({ alias }) => ({ alias })),
+    );
+    expect(db.from).toHaveBeenCalledExactlyOnceWith("printers");
+    expect(db.eq).toHaveBeenCalledWith("user_id", owner);
+    expect(db.eq).toHaveBeenCalledWith("enabled", true);
+    const request_id = crypto.randomUUID();
+    db.rpc.mockResolvedValueOnce({ data: request_id });
+    const job = {
+      tool: "print_document",
+      request_id,
+      attachment_id: crypto.randomUUID(),
+      mode: "monochrome",
+    };
+    expect((await POST(request(job))).status).toBe(200);
+    expect(db.rpc).toHaveBeenCalledExactlyOnceWith(
+      "queue_alias_print",
+      expect.objectContaining({
+        p_alias: "Office",
+        p_settings: expect.objectContaining({ media: "na_letter_8.5x11in" }),
+      }),
+    );
+  });
+  it("never converts registry errors to an empty list", async () => {
+    db.order.mockResolvedValueOnce({
+      data: null,
+      error: { message: "offline" },
+    });
+    expect((await POST(request({ tool: "get_printers" }))).status).toBe(503);
+  });
+  it("rejects invalid targets and preserves explicit aliases without fallback", async () => {
+    const job = {
+      tool: "print_document",
+      request_id: crypto.randomUUID(),
+      attachment_id: crypto.randomUUID(),
+      mode: "monochrome",
+    };
+    for (const extra of [
+      { printer_alias: "" },
+      { media: "roll_current_62x0mm" },
+    ])
+      expect((await POST(request({ ...job, ...extra }))).status).toBe(400);
+    db.rpc.mockResolvedValueOnce({
+      error: { message: "Invalid printer request" },
+    });
+    expect(
+      (await POST(request({ ...job, printer_alias: "Labels" }))).status,
+    ).toBe(400);
+    expect(db.rpc).toHaveBeenCalledExactlyOnceWith(
+      "queue_alias_print",
+      expect.objectContaining({ p_alias: "Labels" }),
+    );
+  });
+  it("rejects print tasks before creating any work", async () => {
+    const job = {
+      tool: "submit_task",
+      request_id: crypto.randomUUID(),
+      title: "Coloring page",
+      instructions: "Please print the attached PDF",
+      deliverable: "investigation",
+    };
+    expect((await POST(request(job))).status).toBe(400);
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
   it("routes staged alias jobs directly without task creation", async () => {
     const request_id = crypto.randomUUID(),
       attachment_id = crypto.randomUUID();

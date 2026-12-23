@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "print_document",
-  "description": "Queue one monochrome, single-sided copy only when directly requested by the signed-in owner. Reuse request_id on retry. Never resubmit uncertain output with a fresh ID.",
+  "description": "Omit printer_alias only for ordinary Letter documents and coloring pages (Office). Queue one monochrome, single-sided copy only when directly requested by the signed-in owner. Reuse request_id on retry. Never resubmit uncertain output with a fresh ID.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["request_id", "printer_alias", "mode"],
+  "required": ["request_id", "mode"],
   "properties": {
     "request_id": { "type": "string", "format": "uuid" },
     "printer_alias": {

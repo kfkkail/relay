@@ -320,6 +320,18 @@ it.each(["ok", "changed", "denied"])(
   },
 );
 
+it("blocks agent discovery and legacy printing before reading local aliases", () => {
+  vi.stubEnv("RELAY_AGENT_TASK", "1");
+  const run = vi.fn();
+  try {
+    for (const args of [["discover"], ["--print", "Office", "doc.pdf"]])
+      expect(() => printCommand(args, root, run)).toThrow("print_document");
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it.each(["changed-stock", "changed-identity", "ready"])(
   "requires a fresh check after cached preflight (%s)",
   async (scenario) => {

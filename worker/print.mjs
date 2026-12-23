@@ -449,6 +449,12 @@ export function printCommand(
   configuration,
 ) {
   const [action, target, path] = args;
+  // Agent tasks must never resolve aliases from a separate workspace file.
+  // Native jobs supply the database snapshot and authorization callback.
+  if (!configuration && process.env.RELAY_AGENT_TASK === "1")
+    throw new Error(
+      "Use get_printers and print_document through Relay. Local printer discovery is disabled for agent tasks.",
+    );
   const config = join(root, ".relay/printers.json");
   const { bundle = false, printers = [] } =
     configuration ??

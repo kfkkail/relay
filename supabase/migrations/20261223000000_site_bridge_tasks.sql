@@ -1,3 +1,7 @@
+-- Fresh local databases do not inherit hosted Supabase service-role grants.
+-- Restrict this grant to the operations needed by the invoker RPC.
+grant select, insert on public.tasks, public.runs, public.events to service_role;
+
 -- Service-role only: create an owner-scoped, attachment-free task and its first
 -- run in one transaction. The supplied task UUID is the idempotency key.
 create function public.submit_site_bridge_task(

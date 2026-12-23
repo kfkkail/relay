@@ -43,8 +43,9 @@ API keys. Only the web app needs it. Keep it server-side and redeploy the app
 after setting it. The project must accept HS256 tokens for Realtime.
 
 An upgraded worker uses its Relay token to obtain a short-lived credential for
-its owner's private Realtime channel. Chat queue inserts broadcast an empty
-signal after commit. On receipt or successful subscription/reconnection, a
+its owner's private Realtime channel. Every queued agent run, including chat and
+ChatGPT bridge submissions, broadcasts an empty signal after commit.
+On receipt or successful subscription/reconnection, a
 worker checks the existing claim endpoint. No worker needs an inbound port.
 The existing idle polling backoff covers missed signals, unavailable Realtime,
 and deployments without the signing secret. Running jobs still occupy their

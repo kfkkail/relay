@@ -19,6 +19,9 @@ update vehicle_test_context c set run=r.id from public.runs r where r.task_id=c.
 select is((select t.job_kind from public.tasks t join vehicle_test_context c on c.task=t.id),'vehicle_search','Occurrence snapshots job kind');
 select is((select r.job_payload->>'profile_version' from public.runs r join vehicle_test_context c on c.run=r.id),'1','Run snapshots profile version');
 select is((select count(*)::integer from public.claim_next_run('00000000-0000-4000-8000-000000000073')),0,'Legacy worker cannot claim vehicle job');
+select is((select count(*)::integer from realtime.messages
+  where topic='relay-worker-wakeup:00000000-0000-4000-8000-000000000071' and event='queued'),
+  0,'Queued vehicle searches do not wake agent workers');
 select public.claim_vehicle_run('00000000-0000-4000-8000-000000000073');
 update vehicle_test_context c set lease=r.vehicle_lease from public.runs r where r.id=c.run;
 select ok((select lease is not null from vehicle_test_context),'Claim issues a lease token');

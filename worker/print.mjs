@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   closeSync,
+  copyFileSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   directResolution,
@@ -178,6 +181,21 @@ function workspaceFile(root, path) {
     "Expected a workspace file",
   );
   return file;
+}
+
+// Bind the verified spool bytes to the exact IPP options used at preflight.
+function spoolFingerprint(file, options) {
+  const hash = createHash("sha256").update(options).update("\0");
+  const fd = openSync(file, "r");
+  const chunk = Buffer.alloc(64 * 1024);
+  try {
+    let length;
+    while ((length = readSync(fd, chunk)) > 0)
+      hash.update(chunk.subarray(0, length));
+    return hash.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function toolEnvironment(root, bundle) {
@@ -468,12 +486,17 @@ export function printCommand(
       ...new Set(found.trim().split(/\s+/).filter(Boolean).map(endpoint)),
     ];
   }
+  // Internal native jobs retain a validated spool in their private job directory.
+  // The public CLI cannot submit an arbitrary prepared file.
+  const prepared =
+    action === "submit-prepared" && configuration?.preparedPath === path;
   const inspect = action === "inspect" && args.length === 2;
   const status =
     action === "status" && args.length === 3 && /^[1-9]\d{0,15}$/.test(path);
   requireValue(
     inspect ||
       status ||
+      prepared ||
       (["check", "--print"].includes(action) && args.length === 3),
     "Use discover, inspect URI, check ALIAS PDF or --print ALIAS PDF",
   );
@@ -547,20 +570,46 @@ export function printCommand(
       };
     }
     const options = jobOptions(p, attrs);
-    const pdf = workspaceFile(root, path);
-    ghostscriptEnvironment(root, env, bundle);
-    const pages = validatePdf(pdf, { ...env, TMPDIR: dir }, run);
-    if (configuration?.maxPages)
+    let file, fingerprint;
+    if (prepared) {
+      // Query and verify current device identity, media and formats again; never
+      // use cached printer attributes to authorize a physical submission.
+      file = workspaceFile(root, path);
       requireValue(
-        pages <= configuration.maxPages,
-        "Document exceeds the native print page limit",
+        statSync(file).size > 0 && statSync(file).size <= 180_000_000,
+        "Invalid prepared spool",
       );
-    request("Validate-Job", options);
-    const file = p.directDpi
-      ? renderDirect(dir, p, pdf, pages, env, run)
-      : p.ppd
-        ? render(root, dir, p, pdf, pages, env, bundle, run)
-        : pdf;
+      requireValue(
+        spoolFingerprint(file, options) === configuration.preparedFingerprint,
+        "Prepared spool or print options changed",
+      );
+    } else {
+      const pdf = workspaceFile(root, path);
+      ghostscriptEnvironment(root, env, bundle);
+      const pages = validatePdf(pdf, { ...env, TMPDIR: dir }, run);
+      if (configuration?.maxPages)
+        requireValue(
+          pages <= configuration.maxPages,
+          "Document exceeds the native print page limit",
+        );
+      request("Validate-Job", options);
+      file = p.directDpi
+        ? renderDirect(dir, p, pdf, pages, env, run)
+        : p.ppd
+          ? render(root, dir, p, pdf, pages, env, bundle, run)
+          : pdf;
+      if (action === "check" && configuration?.preparedPath) {
+        const target = resolve(root, configuration.preparedPath);
+        requireValue(
+          target.startsWith(join(root, ".relay") + sep) &&
+            realpathSync(dirname(target)) === dirname(target) &&
+            dirname(target) === dirname(pdf),
+          "Prepared spool must be in the private job directory",
+        );
+        copyFileSync(file, target, constants.COPYFILE_EXCL);
+        fingerprint = spoolFingerprint(target, options);
+      }
+    }
     const details = {
       printer: p.alias,
       media: p.media,
@@ -568,7 +617,12 @@ export function printCommand(
       copies: 1,
       sides: "one-sided",
     };
-    if (action === "check") return { ...details, status: "validated" };
+    if (action === "check")
+      return {
+        ...details,
+        status: "validated",
+        ...(fingerprint ? { fingerprint } : {}),
+      };
     try {
       const receipt = request("Print-Job", options, file);
       const id = receipt["job-id"];

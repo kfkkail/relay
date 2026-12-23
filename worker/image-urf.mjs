@@ -1,3 +1,5 @@
+import { readFileSync, statSync } from "node:fs";
+import { bilevelPage } from "./bilevel.mjs";
 import { LETTER, rasterGeometry } from "./printer-media.mjs";
 
 // W8 Apple Raster. Bound the output to at most two bytes per pixel plus
@@ -66,6 +68,15 @@ export async function imageUrf(input, mime, dpi, lineArt = false) {
   const geometry = rasterGeometry(LETTER, dpi);
   if (!geometry || !["image/png", "image/jpeg", "image/webp"].includes(mime))
     throw Error("Invalid direct image");
+  if (mime === "image/png") {
+    const b = Buffer.isBuffer(input)
+      ? input
+      : statSync(input).size <= 4194304
+        ? readFileSync(input)
+        : null;
+    const pixels = b && bilevelPage(b, geometry);
+    if (pixels) return encodeGray(pixels, geometry);
+  }
   const { default: sharp } = await import("sharp");
   const source = sharp(input, {
     limitInputPixels: 25_000_000,

@@ -140,6 +140,10 @@ function jobOptions(p, attrs, cached = false) {
     /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
     "Cannot verify one copy",
   );
+  return optionsFor(p, format, photo);
+}
+
+function optionsFor(p, format, photo) {
   const mediaOption = photo
     ? `ATTR collection media-col {
  MEMBER collection media-size {
@@ -468,11 +472,16 @@ export function printCommand(
       ...new Set(found.trim().split(/\s+/).filter(Boolean).map(endpoint)),
     ];
   }
+  const preflight =
+    action === "validate-letter" &&
+    args.length === 2 &&
+    configuration?.registeredLetter === true;
   const inspect = action === "inspect" && args.length === 2;
   const status =
     action === "status" && args.length === 3 && /^[1-9]\d{0,15}$/.test(path);
   requireValue(
-    inspect ||
+    preflight ||
+      inspect ||
       status ||
       (["check", "--print"].includes(action) && args.length === 3),
     "Use discover, inspect URI, check ALIAS PDF or --print ALIAS PDF",
@@ -533,12 +542,35 @@ export function printCommand(
         "Get-Printer-Attributes",
         "ATTR keyword requested-attributes " + requested.join(","),
       );
+    // A registered W8 profile determines the fixed Validate-Job attributes.
+    // Only the final live check can permit transmission of the document.
+    if (preflight) {
+      requireValue(
+        p.media === LETTER && !p.ppd && rasterGeometry(LETTER, p.directDpi),
+        "Invalid Letter profile",
+      );
+      const options = optionsFor(p, "image/urf", false);
+      request("Validate-Job", options);
+      return options;
+    }
+    const validated =
+      action === "--print" &&
+      configuration?.authorize &&
+      configuration.registeredLetter &&
+      configuration.imageRaster &&
+      p.media === LETTER &&
+      !p.ppd &&
+      rasterGeometry(LETTER, p.directDpi) &&
+      configuration.validatedOptions === optionsFor(p, "image/urf", false);
     const early =
       configuration?.authorize &&
       p.media === LETTER &&
       p.directDpi &&
       configuration.initial;
-    const attrs = early || timed("capabilities_ms", inspectDevice);
+    const attrs = validated
+      ? null
+      : early || timed("capabilities_ms", inspectDevice);
+    if (validated) timings.validate_job_ms = configuration.validationMs;
     if (early) timings.capabilities_ms = configuration.lookupMs;
     if (inspect) return attrs;
     if (status) {
@@ -565,11 +597,9 @@ export function printCommand(
         jobId: path,
       };
     }
-    const options = jobOptions(
-      p,
-      attrs,
-      !!early && configuration.cached === true,
-    );
+    const options = validated
+      ? configuration.validatedOptions
+      : jobOptions(p, attrs, !!early && configuration.cached === true);
     let file;
     if (configuration?.imageRaster) {
       requireValue(
@@ -598,7 +628,8 @@ export function printCommand(
         }
         return raster;
       });
-      timed("validate_job_ms", () => request("Validate-Job", options));
+      if (!validated)
+        timed("validate_job_ms", () => request("Validate-Job", options));
     } else {
       const pdf = workspaceFile(root, path);
       ghostscriptEnvironment(root, env, bundle);

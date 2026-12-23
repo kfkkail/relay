@@ -578,11 +578,29 @@ async function execute(root, request) {
   if (request.action === "submit") {
     if (inputReady) {
       const before = performance.now();
-      selected.initial =
-        request.stable ??
-        printCommand(["inspect", uri], root, undefined, selected);
-      selected.cached = !!request.stable;
-      selected.lookupMs = Math.round(performance.now() - before);
+      if (
+        request.kind === "print" &&
+        request.mime === "image/png" &&
+        device.supported === true &&
+        device.media === media &&
+        device.format === "urf-direct" &&
+        p.directDpi === device.dpi
+      ) {
+        selected.registeredLetter = true;
+        selected.validatedOptions = printCommand(
+          ["validate-letter", "selected"],
+          root,
+          undefined,
+          selected,
+        );
+        selected.validationMs = Math.round(performance.now() - before);
+      } else {
+        selected.initial =
+          request.stable ??
+          printCommand(["inspect", uri], root, undefined, selected);
+        selected.cached = !!request.stable;
+        selected.lookupMs = Math.round(performance.now() - before);
+      }
       if (!(await inputReady)) throw Error("Unverified attachment");
     }
     const start = performance.now();

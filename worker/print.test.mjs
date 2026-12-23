@@ -289,3 +289,47 @@ it("rejects an overflowing pixel run or row repeat", () => {
     expect(scripts).toHaveLength(2);
   }
 });
+
+it("renders and validates once, rechecks device identity and binds the prepared spool before sending", () => {
+  const jobDir = join(root, ".relay", "native-job");
+  mkdirSync(jobDir);
+  const input = join(jobDir, "doc.pdf");
+  const spool = join(jobDir, "spool");
+  writeFileSync(input, pdfFixture());
+  const calls = [];
+  let info = attributes;
+  const run = vi.fn((command, args) => {
+    if (command === "gs") return "Processing pages 1 through 1.\nPage 1\n";
+    const script = readFileSync(args.at(-1), "utf8");
+    calls.push(script);
+    if (script.includes("Get-Printer-Attributes")) return info;
+    if (script.includes("Print-Job")) {
+      expect(args).toContain(spool);
+      return ok + " job-id (integer) = 42";
+    }
+    return ok;
+  });
+  const config = { printers: [printer], preparedPath: spool };
+  const preflight = printCommand(["check", "Desk", input], root, run, config);
+  expect(preflight.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  const preparedConfig = {
+    ...config,
+    preparedFingerprint: preflight.fingerprint,
+  };
+  const submit = () =>
+    printCommand(["submit-prepared", "Desk", spool], root, run, preparedConfig);
+  info = attributes.replace(printer.media, "na_legal_8.5x14in");
+  expect(submit).toThrow();
+  info = attributes;
+  writeFileSync(spool, Buffer.from("changed"));
+  expect(submit).toThrow(/spool or print options changed/);
+  writeFileSync(spool, pdfFixture());
+  expect(submit()).toMatchObject({ status: "accepted", jobId: "42" });
+  expect(run.mock.calls.filter(([command]) => command === "gs")).toHaveLength(
+    1,
+  );
+  expect(calls.filter((s) => s.includes("Validate-Job"))).toHaveLength(1);
+  expect(calls.filter((s) => s.includes("OPERATION Print-Job"))).toHaveLength(
+    1,
+  );
+});

@@ -53,7 +53,7 @@ import {
   utcToLocalDateTime,
 } from "@/lib/date-time";
 import type { OwnerAction, Task, TaskStatus, Worker } from "@/lib/types";
-import type { MyWorkFilter } from "@/lib/routing";
+import type { MyWorkFilter, TaskFilter } from "@/lib/routing";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
 import {
   defaultDeliverable,
@@ -62,7 +62,13 @@ import {
   type Deliverable,
 } from "@/lib/deliverables";
 
-const filters: TaskStatus[] = ["ready", "working", "waiting", "done"];
+import {
+  matchesTaskFilter,
+  taskFilterLabel,
+  watchTaskRefresh,
+} from "@/lib/task-refresh";
+
+const filters: TaskFilter[] = ["active", "ready", "working", "waiting", "done"];
 
 type Draft = {
   title: string;
@@ -119,7 +125,7 @@ export function Dashboard({
   initialOwnerActions: OwnerAction[];
   userEmail: string;
   initialArea: "tasks" | "my-work";
-  initialTaskFilter: TaskStatus;
+  initialTaskFilter: TaskFilter;
   initialMyWorkFilter: MyWorkFilter;
   initialTaskId: string | null;
   initialActionId: string | null;
@@ -214,10 +220,7 @@ export function Dashboard({
   const selectedStatus = selected?.status ?? initialTaskFilter;
   const filter = selectedStatus === "inbox" ? "ready" : selectedStatus;
   const visibleTasks = useMemo(
-    () =>
-      tasks.filter(
-        (task) => (task.status === "inbox" ? "ready" : task.status) === filter,
-      ),
+    () => tasks.filter((task) => matchesTaskFilter(task.status, filter)),
     [filter, tasks],
   );
   const selectedOwnerAction =
@@ -230,14 +233,16 @@ export function Dashboard({
           ),
       )
     : [];
-  const hasLiveRun = tasks.some(
-    (task) => task.status === "ready" || task.status === "working",
-  );
-
-  const refreshTasks = useCallback(async () => {
+  const refreshSequence = useRef(0);
+  const refreshTasks = useCallback(async (signal?: AbortSignal) => {
+    const sequence = ++refreshSequence.current;
     try {
-      const body = await requestJson("/api/tasks");
-      setTasks(body.tasks);
+      const body = await requestJson("/api/tasks", {
+        cache: "no-store",
+        signal,
+      });
+      if (!signal?.aborted && sequence === refreshSequence.current)
+        setTasks(body.tasks);
     } catch {
       // Keep the last good local view during a temporary network failure.
     }
@@ -307,10 +312,9 @@ export function Dashboard({
   }
 
   useEffect(() => {
-    if (!hasLiveRun) return;
-    const timer = window.setInterval(() => void refreshTasks(), 4000);
-    return () => window.clearInterval(timer);
-  }, [hasLiveRun, refreshTasks]);
+    if (busy) return;
+    return watchTaskRefresh(refreshTasks);
+  }, [initialArea, busy, refreshTasks]);
 
   async function runAction(action: () => Promise<void>) {
     setBusy(true);
@@ -649,19 +653,17 @@ export function Dashboard({
                   onClick={() =>
                     navigate(
                       `/tasks?status=${item}`,
-                      `Loading ${statusLabel(item)} tasks`,
+                      `Loading ${taskFilterLabel(item)} tasks`,
                       "filter",
                       "replace",
                     )
                   }
                 >
-                  {statusLabel(item)}
+                  {taskFilterLabel(item)}
                   <span>
                     {
-                      tasks.filter(
-                        (task) =>
-                          (task.status === "inbox" ? "ready" : task.status) ===
-                          item,
+                      tasks.filter((task) =>
+                        matchesTaskFilter(task.status, item),
                       ).length
                     }
                   </span>
@@ -692,6 +694,17 @@ export function Dashboard({
                           ? `${task.runs.length} ${task.runs.length === 1 ? "run" : "runs"}`
                           : "Not run yet"}
                       </span>
+                      {Boolean(
+                        task.task_attachments.length +
+                          (task.site_attachment_metadata?.length ?? 0),
+                      ) && (
+                        <span>
+                          <Paperclip size={13} />{" "}
+                          {task.task_attachments.length +
+                            (task.site_attachment_metadata?.length ?? 0)}{" "}
+                          attached
+                        </span>
+                      )}
                       {visiblePending?.destination === `/tasks/${task.id}` ? (
                         <LoaderCircle
                           className="navigation-spinner"
@@ -1748,6 +1761,18 @@ function TaskDetail({
         </div>
       </details>
 
+      {!!task.site_attachment_metadata?.length && (
+        <section className="attachment-section">
+          <div className="section-label">Bridge attachments</div>
+          {task.site_attachment_metadata.map((attachment, index) => (
+            <p key={index}>
+              <Paperclip size={16} /> {attachment.file_name} ·{" "}
+              {formatBytes(attachment.byte_size)}
+            </p>
+          ))}
+          <p>Attachment metadata only; source files may expire.</p>
+        </section>
+      )}
       {task.task_attachments.map((attachment) => (
         <section className="attachment-section" key={attachment.id}>
           <div className="section-label">

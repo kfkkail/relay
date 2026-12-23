@@ -71,7 +71,10 @@ async function fixture(fn) {
 }
 it("validates checksum and never submits when authorization response is lost", async () =>
   fixture(async ({ workspace, job, bytes }) => {
-    const invoke = vi.fn(async () => ({ status: "validated" }));
+    const invoke = vi.fn(async () => ({
+      status: "validated",
+      fingerprint: "a".repeat(64),
+    }));
     const request = vi.fn(async (_url, init) => {
       if (JSON.parse(init.body).action === "begin") throw new Error("timeout");
       return {};
@@ -91,7 +94,7 @@ it("submits only once and reports uncertainty after a lost print receipt", async
   fixture(async ({ workspace, job, bytes }) => {
     const invoke = vi.fn(async (op) => {
       if (op.action === "print") throw new Error("timeout");
-      return { status: "validated" };
+      return { status: "validated", fingerprint: "a".repeat(64) };
     });
     const request = vi.fn(async () => ({ authorized: true }));
     await runPrinterJob(job, request, async () => bytes, { workspace, invoke });
@@ -113,6 +116,7 @@ it("records confirmed job ID without involving Codex", async () =>
             ? "accepted"
             : "validated",
       jobId: "25",
+      fingerprint: "a".repeat(64),
     }));
     const request = vi.fn(async () => ({ authorized: true }));
     await runPrinterJob(job, request, async () => bytes, { workspace, invoke });
@@ -122,6 +126,11 @@ it("records confirmed job ID without involving Codex", async () =>
       "status",
     ]);
     expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({
+      status: "accepted",
+      job_id: "25",
+      timings: { accepted_ms: expect.any(Number) },
+    });
+    expect(JSON.parse(request.mock.calls[2][1].body)).toMatchObject({
       status: "completed",
       job_id: "25",
     });
@@ -180,7 +189,7 @@ it("setup prefers verified IPPS and proves local rendering without printing", as
     const command = vi.fn((args, _root, _run, config) => {
       if (args[0] === "inspect") return attributes;
       expect(config.printers[0].ppd).toBe(".relay/office.ppd");
-      return { status: "validated" };
+      return { status: "validated", fingerprint: "a".repeat(64) };
     });
     const config = { printers: [] };
     const verified = await setupPrinter(

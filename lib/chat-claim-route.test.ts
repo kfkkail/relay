@@ -18,7 +18,8 @@ it("does not send conversation work to legacy workers", async () => {
     }),
   );
   expect(response.status).toBe(204);
-  expect(mocks.rpc).toHaveBeenCalledWith("claim_next_run_with_chat", {
+  expect(mocks.rpc).toHaveBeenCalledWith("claim_agent_run", {
+    p_site_files: false,
     p_worker_id: "worker",
     p_include_chat: false,
   });
@@ -38,10 +39,11 @@ it("selects conversational policy from server metadata for capable workers", asy
   const response = await POST(
     new Request("https://relay.example/api/worker/runs/claim", {
       method: "POST",
-      body: JSON.stringify({ chat: true }),
+      body: JSON.stringify({ chat: true, capabilities: ["site_files"] }),
     }),
   );
-  expect(mocks.rpc).toHaveBeenCalledWith("claim_next_run_with_chat", {
+  expect(mocks.rpc).toHaveBeenCalledWith("claim_agent_run", {
+    p_site_files: true,
     p_worker_id: "worker",
     p_include_chat: true,
   });
@@ -85,7 +87,8 @@ it("falls back to chat-capable agent claim when no vehicle job is queued", async
     p_worker_id: "worker",
     p_enrichment: false,
   });
-  expect(mocks.rpc).toHaveBeenNthCalledWith(2, "claim_next_run_with_chat", {
+  expect(mocks.rpc).toHaveBeenNthCalledWith(2, "claim_agent_run", {
+    p_site_files: false,
     p_worker_id: "worker",
     p_include_chat: true,
   });

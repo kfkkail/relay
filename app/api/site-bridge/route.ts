@@ -1,32 +1,10 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { headers, uuid, siteOwner } from "@/lib/site-auth";
 import { deliverableConflict, parseDeliverable } from "@/lib/deliverables";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-const headers = { "Cache-Control": "private, no-store" };
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export async function POST(request: Request) {
-  const owner = process.env.RELAY_SITE_BRIDGE_OWNER_ID;
-  const digest = process.env.RELAY_SITE_BRIDGE_TOKEN_SHA256;
-  if (
-    !owner ||
-    !uuid.test(owner) ||
-    !digest ||
-    !/^[0-9a-f]{64}$/i.test(digest)
-  ) {
-    return new Response(null, { status: 404, headers });
-  }
-  const authorization = request.headers.get("authorization");
-  const token = authorization?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
-  if (
-    !token ||
-    !timingSafeEqual(
-      createHash("sha256").update(token).digest(),
-      Buffer.from(digest, "hex"),
-    )
-  ) {
-    return new Response(null, { status: 401, headers });
-  }
+  const owner = siteOwner(request);
+  if (typeof owner !== "string") return owner;
   let body: unknown;
   try {
     body = await request.json();
@@ -46,8 +24,14 @@ export async function POST(request: Request) {
   const exactKeys = (keys: string[]) =>
     Object.keys(args).every((key) => keys.includes(key));
   if (body.tool === "submit_task") {
+    const ids = args.attachment_ids === undefined ? [] : args.attachment_ids;
     if (
+      !Array.isArray(ids) ||
+      ids.length > 4 ||
+      ids.some((id) => typeof id !== "string" || !uuid.test(id)) ||
+      new Set(ids.map((id) => id.toLowerCase())).size !== ids.length ||
       !exactKeys([
+        "attachment_ids",
         "tool",
         "request_id",
         "title",
@@ -76,6 +60,7 @@ export async function POST(request: Request) {
       const { data, error } = await createAdminClient().rpc(
         "submit_site_bridge_task",
         {
+          ...(ids.length ? { p_files: ids } : {}),
           p_owner: owner,
           p_task_id: args.request_id,
           p_title: args.title.trim(),
@@ -88,6 +73,7 @@ export async function POST(request: Request) {
           { data: [{ task_id: data, submitted: true }] },
           { headers },
         );
+      if (error?.message === "Invalid attachments") return invalid();
       if (error?.message === "Request ID already used")
         return new Response(null, { status: 409, headers });
     } catch {

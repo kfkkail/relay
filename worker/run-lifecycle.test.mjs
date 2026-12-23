@@ -1,6 +1,14 @@
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,6 +128,9 @@ process.stdin.on("end", () => setTimeout(() => {
       );
       await chmod(executable, 0o700);
       let claimed = false;
+      const runId = randomUUID(),
+        fileId = randomUUID();
+      const bytes = Buffer.from("%PDF-test lifecycle");
       let terminalStarted = false;
       let executionHeartbeats = 0;
       let terminalHeartbeats = 0;
@@ -135,7 +146,17 @@ process.stdin.on("end", () => setTimeout(() => {
           claimed = true;
           return response.end(
             JSON.stringify({
-              run: { id: "test-run", attempt: 1, job_kind: "agent" },
+              run: { id: runId, attempt: 1, job_kind: "agent" },
+              attachments: [
+                {
+                  source: "site",
+                  id: fileId,
+                  file_name: "test.pdf",
+                  mime_type: "application/pdf",
+                  byte_size: bytes.length,
+                  sha256: createHash("sha256").update(bytes).digest("hex"),
+                },
+              ],
               task: {
                 title: "Fixture task",
                 instructions: "Fixture",
@@ -143,6 +164,10 @@ process.stdin.on("end", () => setTimeout(() => {
               },
             }),
           );
+        }
+        if (request.url.endsWith("/files/" + fileId)) {
+          response.setHeader("Content-Type", "application/pdf");
+          return response.end(bytes);
         }
         if (request.url.endsWith("/heartbeat")) {
           if (terminalStarted) terminalHeartbeats++;
@@ -184,7 +209,7 @@ process.stdin.on("end", () => setTimeout(() => {
       expect(code, output).toBe(0);
       expect(terminalRequests).toHaveLength(1);
       expect(terminalRequests[0].url).toBe(
-        `/api/worker/runs/test-run/${terminalAction}`,
+        `/api/worker/runs/${runId}/${terminalAction}`,
       );
       if (terminalAction === "complete")
         expect(terminalRequests[0].body.resultMarkdown).toBe("Finished task");
@@ -192,6 +217,11 @@ process.stdin.on("end", () => setTimeout(() => {
         expect(terminalRequests[0].body.error).toContain(
           "exited with status 1",
         );
+      expect(
+        (await readdir(directory)).filter((name) =>
+          name.startsWith(".relay-input-"),
+        ),
+      ).toEqual([]);
       expect(executionHeartbeats).toBeGreaterThanOrEqual(1);
       expect(terminalHeartbeats).toBeGreaterThanOrEqual(2);
       expect(output).toContain("Relay worker stopped");

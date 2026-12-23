@@ -56,8 +56,29 @@ export function createRelayClient({
         return body;
       });
     },
-    download(path) {
-      return send(path, {}, async (response, signal) => {
+    download(path, expected) {
+      return send(path, { redirect: "error" }, async (response, signal) => {
+        if (expected) {
+          if (
+            response.status !== 200 ||
+            !response.body ||
+            response.headers.get("content-type") !== expected.mime_type
+          )
+            throw new Error(
+              "Input file unavailable or unexpected type (HTTP " +
+                response.status +
+                ").",
+            );
+          const chunks = [];
+          let size = 0;
+          for await (const chunk of response.body) {
+            size += chunk.length;
+            if (size > expected.byte_size)
+              throw new Error("Input exceeds expected size.");
+            chunks.push(chunk);
+          }
+          return Buffer.concat(chunks);
+        }
         if (!response.ok) {
           const body = await jsonBody(response, signal);
           throw new Error(

@@ -103,6 +103,29 @@ describe("Site bridge", () => {
       data: [{ task_id: id, submitted: true }],
     });
   });
+  it("passes ordered attachment IDs to the atomic submission", async () => {
+    const id = "12345678-1234-1234-1234-123456789abd";
+    db.rpc.mockResolvedValue({ data: id, error: null });
+    const response = await POST(
+      request({
+        tool: "submit_task",
+        request_id: id,
+        title: "Task",
+        instructions: "Reply OK",
+        deliverable: "investigation",
+        attachment_ids: [owner],
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(db.rpc).toHaveBeenCalledWith(
+      "submit_site_bridge_task",
+      expect.objectContaining({
+        p_owner: owner,
+        p_task_id: id,
+        p_files: [owner],
+      }),
+    );
+  });
   it("rejects malformed and conflicting submissions before accessing the database", async () => {
     const valid = {
       tool: "submit_task",
@@ -112,6 +135,9 @@ describe("Site bridge", () => {
       deliverable: "investigation",
     };
     for (const body of [
+      { ...valid, attachment_ids: [owner, owner.toUpperCase()] },
+      { ...valid, attachment_ids: ["https://example.com/file"] },
+      { ...valid, attachment_ids: null },
       { ...valid, owner: "other" },
       { ...valid, request_id: "bad" },
       { ...valid, instructions: " " },

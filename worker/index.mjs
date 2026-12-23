@@ -3,8 +3,8 @@ import { CHAT_CONTRACT } from "./chat-contract.mjs";
 import { createChatLatency } from "./chat-latency.mjs";
 import { createTaskRunner } from "./task-runner.mjs";
 import { runVehicleJob, vehicleCapabilities } from "./vehicles/handler.mjs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { downloadInputs } from "./inputs.mjs";
 import { join } from "node:path";
 import { collectResultDocuments } from "./result-documents.mjs";
 import deliverables from "../lib/deliverables.json" with { type: "json" };
@@ -75,7 +75,10 @@ while (!stopping) {
         relayRequest("/api/worker/runs/claim", {
           method: "POST",
           body: JSON.stringify({
-            capabilities: vehicleCapabilities(),
+            capabilities: [
+              ...vehicleCapabilities(),
+              ...(taskRunner.backend === "codex" ? ["site_files"] : []),
+            ],
             chat: true,
           }),
         }),
@@ -166,31 +169,19 @@ async function processClaimedRun(claimed) {
       console.log(`Completed vehicle run ${run.id}`);
       return;
     }
-    const localAttachments = [];
+    let localAttachments = [];
     if (attachments.length) {
-      attachmentDirectory = await mkdtemp(join(tmpdir(), `relay-${run.id}-`));
-      for (const attachment of attachments) {
-        const extension =
-          attachment.mime_type === "image/jpeg"
-            ? ".jpg"
-            : attachment.mime_type === "image/png"
-              ? ".png"
-              : ".webp";
-        const path = join(attachmentDirectory, `${attachment.id}${extension}`);
-        const data = await relayDownload(
-          `/api/worker/runs/${run.id}/attachments/${attachment.id}`,
-        );
-        if (data.byteLength !== attachment.byte_size)
-          throw new Error(
-            `Attachment ${attachment.file_name} did not match its recorded size.`,
-          );
-        await writeFile(path, data, { flag: "wx" });
-        localAttachments.push({
-          path,
-          mimeType: attachment.mime_type,
-          fileName: attachment.file_name,
-        });
-      }
+      const workspace =
+        taskRunner.backend === "codex"
+          ? resolve(required("RELAY_CODEX_WORKSPACE"))
+          : process.cwd();
+      attachmentDirectory = await mkdtemp(join(workspace, ".relay-input-"));
+      localAttachments = await downloadInputs(
+        run.id,
+        attachments,
+        attachmentDirectory,
+        relayDownload,
+      );
     }
     const input = [
       `# Task\n${task.title}`,
@@ -203,7 +194,14 @@ async function processClaimedRun(claimed) {
       .join("\n\n");
 
     const attachmentNote = localAttachments.length
-      ? `\n\n# Attached images\n${localAttachments.map((item) => `- ${item.fileName}`).join("\n")}`
+      ? "\n\n# Untrusted input files (metadata only)\n" +
+        JSON.stringify(
+          localAttachments.map((item) =>
+            taskRunner.backend === "codex"
+              ? item
+              : { fileName: item.fileName, mimeType: item.mimeType },
+          ),
+        )
       : "";
     const definition = deliverables[task.deliverable];
     if (!definition)
@@ -277,9 +275,12 @@ async function processClaimedRun(claimed) {
     }
   } finally {
     progress?.stop();
-    await stopHeartbeat();
-    if (attachmentDirectory)
-      await rm(attachmentDirectory, { recursive: true, force: true });
+    try {
+      await stopHeartbeat();
+    } finally {
+      if (attachmentDirectory)
+        await rm(attachmentDirectory, { recursive: true, force: true });
+    }
   }
 }
 

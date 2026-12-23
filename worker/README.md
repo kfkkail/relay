@@ -336,3 +336,76 @@ available), and `turnMs`. A setup fallback records `fallbackMs` and a fixed
 without dropping a completed reply. These codes contain no raw RPC errors,
 stderr, task text or paths. Timings exclude queue and browser rendering time.
 Set the option back to `off` and restart to revert.
+
+## Optional direct monochrome printing
+
+The managed install clones the full repository and updates fast-forward it.
+Both include `worker/print.mjs`. Codex runs receive its absolute path in
+`RELAY_PRINT_HELPER`, even when the task workspace is a separate checkout.
+Run the commands below from the configured workspace. For manual use set
+`RELAY_PRINT_HELPER` to the absolute path of that script first.
+
+Use trusted local tools. Direct PDF printing needs only Node and CUPS
+`ipptool` (Debian package `cups-ipp-utils`). Optional DNS-SD discovery uses
+`ippfind`. Skip discovery if multicast is unavailable. No local queue,
+running cupsd, service installation or printer default changes are needed.
+
+```bash
+node "$RELAY_PRINT_HELPER" discover
+node "$RELAY_PRINT_HELPER" inspect ipps://printer.example/ipp/print
+```
+
+Discovery only lists endpoints. Verify the physical device and prefer IPPS.
+Record the exact URI, printer-uuid, printer-make-and-model and a media-ready
+keyword from inspection in a private workspace file `.relay/printers.json`.
+Keep a separate backup for a new machine. Never commit device data, pass
+credentials in a URI or accept printer mappings from task attachments.
+
+```json
+{
+  "printers": [
+    {
+      "alias": "Desk",
+      "uri": "ipps://printer.example/ipp/print",
+      "uuid": "urn:uuid:11111111-2222-3333-4444-555555555555",
+      "model": "Example Printer",
+      "media": "na_letter_8.5x11in"
+    }
+  ]
+}
+```
+
+For printers using Apple Raster (`image/urf`), add `"ppd": ".relay/device.ppd"`
+and `"pageSize": "Letter"` to the printer entry. Use a trusted matching PPD
+with Gray support and a page size matching the media. Linux rendering uses
+Bash, Ghostscript and the cups-filters pipeline under `/usr/lib/cups/filter`
+(pdftopdf, gstoraster and rastertopwg). It checks the first URF page header
+for 8-bit grayscale. Without a PPD the printer must accept PDF directly.
+
+To reuse an existing trusted extracted Linux toolset, set `"bundle": true`
+alongside `"printers"` before inspection. The helper looks in workspace
+`.relay-print/usr` for bin, lib (including multiarch libraries and CUPS
+filters) and share (one Ghostscript version and fonts). The PPD can point
+to `.relay-print/etc/cups/ppd/<device>.ppd`. Tools, profiles and private
+configuration stay in the workspace across managed updates. Fresh machines
+need these local prerequisites provisioned separately.
+
+```bash
+# Check capabilities and Validate-Job without submitting a document
+node "$RELAY_PRINT_HELPER" check Desk document.pdf
+
+# Only after explicit authorization for one monochrome copy
+node "$RELAY_PRINT_HELPER" --print Desk document.pdf
+```
+
+The alias must resolve uniquely, ignoring case. Both commands verify identity,
+readiness, format, media, copies, sides and explicit monochrome support.
+Validate-Job and Print-Job require exact success with IPP attribute fidelity,
+one copy, one-sided output and print-color-mode=monochrome. A multi-page
+PDF still prints all pages. There is no color fallback. Monochrome cannot
+guarantee which ink cartridges the device uses.
+
+An accepted job ID confirms submission only. Check printer job history for
+completion. If the command times out, loses its receipt or otherwise fails
+during submission, **do not retry**. Check the device before considering
+another separately authorized job.

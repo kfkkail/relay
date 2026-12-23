@@ -17,6 +17,7 @@
 
 # private Relay data and worker output
 /.relay/
+/.relay-print/
 /.relay-data/
 /relay-data/
 *.relay-task.json

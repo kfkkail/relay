@@ -1,0 +1,323 @@
+import { execFileSync } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+
+function requireValue(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function endpoint(uri) {
+  requireValue(
+    typeof uri === "string" && /^ipps?:\/\/[^\s@?#$]+$/.test(uri),
+    "Expected a credential-free IPP URI",
+  );
+  const url = new URL(uri);
+  requireValue(
+    url.hostname && url.pathname.startsWith("/"),
+    "Missing printer host or path",
+  );
+  return uri;
+}
+
+function select(printers, alias) {
+  const matches = printers.filter(
+    (p) => p.alias.toLowerCase() === alias.toLowerCase(),
+  );
+  requireValue(matches.length === 1, "Unknown or ambiguous printer alias");
+  const p = matches[0];
+  endpoint(p.uri);
+  requireValue(
+    /^urn:uuid:[a-f0-9-]{36}$/i.test(p.uuid) &&
+      p.model &&
+      /^[a-z0-9._-]+$/i.test(p.media ?? ""),
+    "Missing or invalid printer identity or media",
+  );
+  return p;
+}
+
+// Only parse the response, never the echoed request in ipptool's verbose report.
+function response(output) {
+  const parts = output.split(/^\s*RECEIVED:.*$/m);
+  requireValue(
+    parts.length === 2 &&
+      /^\s*status-code = successful-ok(?:\s|$)/m.test(parts[1]),
+    "No exact successful-ok IPP response",
+  );
+  const attrs = {};
+  for (const line of parts[1].split("\n")) {
+    const match = /^\s*([a-z][a-z0-9-]*) \([^)]+\) = (.*)$/.exec(line);
+    if (!match) continue;
+    const [, name, value] = match;
+    requireValue(!Object.hasOwn(attrs, name), "Ambiguous IPP response");
+    attrs[name] = value.trim();
+  }
+  return attrs;
+}
+
+const requested = [
+  "printer-uuid",
+  "printer-make-and-model",
+  "printer-is-accepting-jobs",
+  "media-ready",
+  "document-format-supported",
+  "print-color-mode-supported",
+  "sides-supported",
+  "copies-supported",
+];
+
+function jobOptions(p, attrs) {
+  requireValue(
+    attrs["printer-uuid"] === p.uuid &&
+      attrs["printer-make-and-model"] === p.model,
+    "Printer identity mismatch",
+  );
+  requireValue(
+    attrs["printer-is-accepting-jobs"] === "true",
+    "Printer not accepting jobs",
+  );
+  const format = p.ppd ? "image/urf" : "application/pdf";
+  for (const [key, value] of [
+    ["media-ready", p.media],
+    ["document-format-supported", format],
+    ["print-color-mode-supported", "monochrome"],
+    ["sides-supported", "one-sided"],
+  ])
+    requireValue(
+      attrs[key]?.split(/,\s*/).includes(value),
+      "Missing " + key + " value " + value,
+    );
+  requireValue(
+    /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
+    "Cannot verify one copy",
+  );
+  return `ATTR mimeMediaType document-format ${format}
+ ATTR boolean ipp-attribute-fidelity true
+ GROUP job-attributes-tag
+ ATTR keyword print-color-mode monochrome
+ ATTR integer copies 1
+ ATTR keyword sides one-sided
+ ATTR keyword media ${p.media}`;
+}
+
+function workspaceFile(root, path) {
+  const file = realpathSync(resolve(root, path));
+  requireValue(
+    file.startsWith(root + sep) && statSync(file).isFile(),
+    "Expected a workspace file",
+  );
+  return file;
+}
+
+function toolEnvironment(root, bundle) {
+  const env = { ...process.env, LC_ALL: "C" };
+  if (bundle) {
+    const base = join(root, ".relay-print/usr");
+    env.PATH = join(base, "bin") + ":" + env.PATH;
+    env.LD_LIBRARY_PATH = readdirSync(join(base, "lib"))
+      .filter((d) => d.endsWith("-linux-gnu"))
+      .map((d) => join(base, "lib", d))
+      .join(":");
+  }
+  return env;
+}
+
+function render(root, dir, p, pdf, env, bundle, run) {
+  const base = bundle ? join(root, ".relay-print/usr") : "/usr";
+  requireValue(
+    /^[a-z0-9._-]+$/i.test(p.pageSize ?? ""),
+    "Missing or invalid PPD pageSize",
+  );
+  const filters = join(base, "lib/cups/filter");
+  if (bundle) {
+    const gs = join(base, "share/ghostscript");
+    const versions = readdirSync(gs);
+    requireValue(
+      versions.length === 1,
+      "Expected one bundled Ghostscript version",
+    );
+    const lib = join(gs, versions[0]);
+    env.GS_LIB = ["Resource/Init", "lib", "Resource/Font"]
+      .map((d) => join(lib, d))
+      .concat(join(base, "share/fonts/type1/urw-base35"))
+      .join(":");
+  }
+  const out = join(dir, "page.urf");
+  const fd = openSync(out, "wx+", 0o600);
+  try {
+    run(
+      "bash",
+      [
+        "-o",
+        "pipefail",
+        "-c",
+        `
+      args=(1 relay document 1 "$2")
+      "$1/pdftopdf" "\${args[@]}" "$3" | "$1/gstoraster" "\${args[@]}" | "$1/rastertopwg" "\${args[@]}"
+    `,
+        "render",
+        filters,
+        "PageSize=" + p.pageSize + " fit-to-page ColorModel=Gray",
+        pdf,
+      ],
+      {
+        env: {
+          ...env,
+          PPD: workspaceFile(root, p.ppd),
+          TMPDIR: dir,
+          FINAL_CONTENT_TYPE: "image/urf",
+          CONTENT_TYPE: "application/vnd.cups-pdf",
+        },
+        stdio: ["ignore", fd, "pipe"],
+        timeout: 120000,
+      },
+    );
+    const header = Buffer.alloc(45);
+    requireValue(
+      readSync(fd, header, 0, 45, 0) === 45 &&
+        header.subarray(0, 8).equals(Buffer.from("UNIRAST\0")) &&
+        header[12] === 8 &&
+        header[13] === 0,
+      "Expected grayscale URF output",
+    );
+    return out;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function printCommand(
+  args,
+  root = realpathSync("."),
+  run = execFileSync,
+) {
+  const [action, target, path] = args;
+  const config = join(root, ".relay/printers.json");
+  const { bundle = false, printers = [] } = existsSync(config)
+    ? JSON.parse(readFileSync(workspaceFile(root, config), "utf8"))
+    : {};
+  const env = toolEnvironment(root, bundle);
+  const opts = {
+    env,
+    encoding: "utf8",
+    timeout: 20000,
+    stdio: ["ignore", "pipe", "pipe"],
+  };
+  if (action === "discover" && args.length === 1) {
+    const found = run(
+      "ippfind",
+      ["-T", "5", "_ipp._tcp", "_ipps._tcp", "--print"],
+      opts,
+    );
+    return [
+      ...new Set(found.trim().split(/\s+/).filter(Boolean).map(endpoint)),
+    ];
+  }
+  const inspect = action === "inspect" && args.length === 2;
+  requireValue(
+    inspect || (["check", "--print"].includes(action) && args.length === 3),
+    "Use discover, inspect URI, check ALIAS PDF or --print ALIAS PDF",
+  );
+  const p = inspect ? { uri: endpoint(target) } : select(printers, target);
+  const scratch = join(root, ".relay");
+  mkdirSync(scratch, { recursive: true, mode: 0o700 });
+  requireValue(
+    realpathSync(scratch) === scratch,
+    "Expected local .relay directory",
+  );
+  const dir = mkdtempSync(join(scratch, "ipp-"));
+  try {
+    function request(operation, attributes, file) {
+      const test = join(dir, operation + ".test");
+      writeFileSync(
+        test,
+        `{
+ OPERATION ${operation}
+ GROUP operation-attributes-tag
+ ATTR charset attributes-charset utf-8
+ ATTR language attributes-natural-language en
+ ATTR uri printer-uri $uri
+ ATTR name requesting-user-name relay
+ ${attributes}
+ ${file ? "FILE $filename" : ""}
+ STATUS successful-ok
+}
+`,
+      );
+      const flags = file ? ["-f", file] : [];
+      return response(
+        run(
+          "ipptool",
+          ["-T", file ? "120" : "8", "-tv", ...flags, p.uri, test],
+          { ...opts, timeout: file ? 130000 : 20000 },
+        ),
+      );
+    }
+    const attrs = request(
+      "Get-Printer-Attributes",
+      "ATTR keyword requested-attributes " + requested.join(","),
+    );
+    if (inspect) return attrs;
+    const options = jobOptions(p, attrs);
+    const pdf = workspaceFile(root, path);
+    const fd = openSync(pdf, "r");
+    try {
+      const header = Buffer.alloc(5);
+      readSync(fd, header);
+      requireValue(header.toString() === "%PDF-", "Expected PDF input");
+    } finally {
+      closeSync(fd);
+    }
+    request("Validate-Job", options);
+    const file = p.ppd ? render(root, dir, p, pdf, env, bundle, run) : pdf;
+    const details = {
+      printer: p.alias,
+      media: p.media,
+      mode: "monochrome",
+      copies: 1,
+      sides: "one-sided",
+    };
+    if (action === "check") return { ...details, status: "validated" };
+    try {
+      const receipt = request("Print-Job", options, file);
+      const id = receipt["job-id"];
+      requireValue(/^[1-9]\d*$/.test(id), "Missing job ID");
+      return { ...details, status: "accepted", jobId: id };
+    } catch {
+      throw new Error(
+        "Submission uncertain. Do not retry. Check printer job history.",
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  try {
+    console.log(JSON.stringify(printCommand(process.argv.slice(2)), null, 2));
+  } catch (error) {
+    console.error(
+      error.code
+        ? "Print tool or file failed (" + error.code + "). Check local setup."
+        : error.message,
+    );
+    process.exitCode = 1;
+  }
+}

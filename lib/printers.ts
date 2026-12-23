@@ -15,12 +15,46 @@ export const deviceSchema = z
       .regex(/^ipps?:\/\/[^\s@?#$]+$/),
     uuid: z.string().regex(/^urn:uuid:[a-f0-9-]{36}$/i),
     model: z.string().min(1).max(255),
-    media: z.literal("na_letter_8.5x11in"),
+    media: z.string().regex(/^[a-z0-9._-]{1,100}$/),
     supported: z.boolean(),
-    format: z.enum(["pdf", "urf", "unsupported"]),
+    format: z.enum(["pdf", "urf", "urf-direct", "unsupported"]),
+    dpi: z
+      .union([
+        z.literal(200),
+        z.literal(203),
+        z.literal(300),
+        z.literal(360),
+        z.literal(600),
+      ])
+      .optional(),
     reason: z.string().max(300).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => (d.format === "urf-direct") === (d.dpi !== undefined),
+    "Direct raster resolution required",
+  )
+  .refine((d) => {
+    if (d.media === "na_letter_8.5x11in")
+      return (
+        !d.supported || !/^brother\s+ql-810wc?(?:\s+series)?$/i.test(d.model)
+      );
+    if (
+      !/^brother\s+ql-810wc?(?:\s+series)?$/i.test(d.model) ||
+      (d.supported && d.format !== "urf-direct")
+    )
+      return false;
+    if (d.media === "roll_current_62x0mm") return true;
+    const m = /_(\d+(?:\.\d{1,3})?)x(\d+(?:\.\d{1,3})?)(mm|in)$/.exec(d.media);
+    if (!m || /(?:^|_)(?:min|max)(?:_|$)/.test(d.media)) return false;
+    const factor = m[3] === "in" ? 25.4 : 1;
+    return (
+      Number(m[1]) * factor >= 10 &&
+      Number(m[1]) * factor <= 63 &&
+      Number(m[2]) * factor >= 10 &&
+      Number(m[2]) * factor <= 300
+    );
+  }, "Invalid label media");
 export const printerAction = z.discriminatedUnion("action", [
   z
     .object({

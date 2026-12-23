@@ -47,7 +47,14 @@ export async function POST(request: Request) {
               supported: p.device.supported === true,
               reason: p.device.reason ?? null,
               mode: "monochrome",
-              media: "Letter",
+              media:
+                p.device.media === "na_letter_8.5x11in"
+                  ? /^brother\s+ql-810wc?(?:\s+series)?$/i.test(p.device.model)
+                    ? "Not detected"
+                    : "Letter"
+                  : p.device.media === "roll_current_62x0mm"
+                    ? "62 x 50 mm (continuous roll)"
+                    : p.device.media,
             })),
           },
           { headers },

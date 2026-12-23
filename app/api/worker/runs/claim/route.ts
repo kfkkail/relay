@@ -12,10 +12,15 @@ export async function POST(request: Request) {
       Array.isArray(body.capabilities) &&
       body.capabilities.includes("native_printers")
     ) {
-      const { data: printerJob, error: printerError } = await supabase.rpc(
-        "claim_printer_job",
-        { p_worker: worker.id },
+      const handoff = body.capabilities.includes("print_handoff_v1");
+      const args = { p_worker: worker.id };
+      let result = await supabase.rpc(
+        handoff ? "claim_print_handoff" : "claim_printer_job",
+        args,
       );
+      if (handoff && result.error?.code === "PGRST202")
+        result = await supabase.rpc("claim_printer_job", args);
+      const { data: printerJob, error: printerError } = result;
       if (printerError) throw printerError;
       if (printerJob)
         return NextResponse.json(

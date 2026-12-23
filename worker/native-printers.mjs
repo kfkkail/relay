@@ -150,7 +150,19 @@ export async function runPrinterJob(
         throw new Error("Invalid attachment metadata");
       const before = elapsed();
       ready = (async () => {
-        const bytes = await download(endpoint + "/file", f);
+        const inline = job.inline_png;
+        if (
+          inline !== undefined &&
+          (f.mime_type !== "image/png" ||
+            f.byte_size > 65536 ||
+            typeof inline !== "string" ||
+            inline.length !== 4 * Math.ceil(f.byte_size / 3))
+        )
+          throw Error("Invalid print handoff");
+        const bytes =
+          inline === undefined
+            ? await download(endpoint + "/file", f)
+            : Buffer.from(inline, "base64");
         if (
           bytes.length !== f.byte_size ||
           createHash("sha256").update(bytes).digest("hex") !== f.sha256

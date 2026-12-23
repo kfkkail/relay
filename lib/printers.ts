@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ApiError } from "@/lib/api-error";
@@ -40,20 +41,28 @@ export async function queueAliasPrint(
   file: string,
   input: z.infer<typeof aliasPrint>,
   inline = false,
+  png?: Buffer,
 ) {
   const start = performance.now();
-  const { data, error } = await createAdminClient().rpc("queue_alias_print", {
+  const db = createAdminClient();
+  const args = {
     p_owner: owner,
     p_id: id,
     p_file: file,
     p_alias: input.printer_alias,
-    p_inline: inline,
     p_settings: {
       media: input.media,
       dpi: input.dpi,
       line_art: input.line_art ?? false,
     },
-  });
+  };
+  const { data, error } = png
+    ? await db.rpc("queue_png_handoff", {
+        ...args,
+        p_png: png.toString("base64"),
+      })
+    : await db.rpc("queue_alias_print", { ...args, p_inline: inline });
+  if (png && error?.code === "PGRST202") return null;
   console.info(
     JSON.stringify({
       event: "print_queue",
@@ -62,7 +71,23 @@ export async function queueAliasPrint(
       ok: !error,
     }),
   );
-  return printerReceipt(id, data, error);
+  const receipt = printerReceipt(id, data, error);
+  // A transient disconnect can lose the first wake. Never retry the job.
+  try {
+    after(async () => {
+      for (const delay of [850, 1400, 2500]) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        const r = await db.rpc("nudge_print_worker", {
+          p_owner: owner,
+          p_id: id,
+        });
+        if (r.data !== true) break;
+      }
+    });
+  } catch {
+    /* No request lifecycle in standalone clients. */
+  }
+  return receipt;
 }
 
 export const deviceSchema = z

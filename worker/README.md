@@ -345,10 +345,10 @@ Both include `worker/print.mjs`. Codex runs receive its absolute path in
 Run the commands below from the configured workspace. For manual use set
 `RELAY_PRINT_HELPER` to the absolute path of that script first.
 
-Use trusted local tools. Direct PDF printing needs only Node and CUPS
-`ipptool` (Debian package `cups-ipp-utils`). Optional DNS-SD discovery uses
-`ippfind`. Skip discovery if multicast is unavailable. No local queue,
-running cupsd, service installation or printer default changes are needed.
+Use trusted local tools. Direct PDF printing needs Node, Ghostscript and CUPS
+`ipptool` (Debian packages `ghostscript` and `cups-ipp-utils`). Optional DNS-SD
+discovery uses `ippfind`. Skip discovery if multicast is unavailable. No local
+queue, running cupsd, service installation or printer default changes are needed.
 
 ```bash
 node "$RELAY_PRINT_HELPER" discover
@@ -379,8 +379,9 @@ For printers using Apple Raster (`image/urf`), add `"ppd": ".relay/device.ppd"`
 and `"pageSize": "Letter"` to the printer entry. Use a trusted matching PPD
 with Gray support and a page size matching the media. Linux rendering uses
 Bash, Ghostscript and the cups-filters pipeline under `/usr/lib/cups/filter`
-(pdftopdf, gstoraster and rastertopwg). It checks the first URF page header
-for 8-bit grayscale. Without a PPD the printer must accept PDF directly.
+(pdftopdf, gstoraster and rastertopwg). Every URF page must be 8-bit grayscale,
+with complete raster data and a page count matching the validated PDF. Without
+a PPD the printer must accept PDF directly.
 
 To reuse an existing trusted extracted Linux toolset, set `"bundle": true`
 alongside `"printers"` before inspection. The helper looks in workspace
@@ -388,7 +389,8 @@ alongside `"printers"` before inspection. The helper looks in workspace
 filters) and share (one Ghostscript version and fonts). The PPD can point
 to `.relay-print/etc/cups/ppd/<device>.ppd`. Tools, profiles and private
 configuration stay in the workspace across managed updates. Fresh machines
-need these local prerequisites provisioned separately.
+need these local prerequisites provisioned separately, including Ghostscript
+for both PDF and URF validation.
 
 ```bash
 # Check capabilities and Validate-Job without submitting a document
@@ -400,6 +402,8 @@ node "$RELAY_PRINT_HELPER" --print Desk document.pdf
 
 The alias must resolve uniquely, ignoring case. Both commands verify identity,
 readiness, format, media, copies, sides and explicit monochrome support.
+Ghostscript interprets every PDF page without generating output, rejecting
+PDF errors and warnings before job validation or submission.
 Validate-Job and Print-Job require exact success with IPP attribute fidelity,
 one copy, one-sided output and print-color-mode=monochrome. A multi-page
 PDF still prints all pages. There is no color fallback. Monochrome cannot

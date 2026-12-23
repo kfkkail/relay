@@ -112,6 +112,27 @@ describe("Site bridge", () => {
       });
     },
   );
+  it("queues a staged print using an owner-scoped alias instead of discovery", async () => {
+    const id = "12345678-1234-1234-1234-123456789abd";
+    db.rpc.mockResolvedValue({ data: id, error: null });
+    const body = {
+      tool: "print_document",
+      request_id: id,
+      printer_alias: "Office",
+      attachment_id: owner,
+    };
+    expect((await POST(request({ ...body, printer_id: owner }))).status).toBe(
+      400,
+    );
+    expect((await POST(request(body))).status).toBe(200);
+    expect(db.rpc).toHaveBeenCalledWith("queue_printer_job_by_alias", {
+      p_owner: owner,
+      p_id: id,
+      p_kind: "print",
+      p_alias: "Office",
+      p_file: owner,
+    });
+  });
   it("submits with server-selected owner and idempotency key", async () => {
     const id = "12345678-1234-1234-1234-123456789abd";
     db.rpc.mockResolvedValue({ data: id, error: null });

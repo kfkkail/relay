@@ -29,18 +29,52 @@ const attributes =
  print-color-mode-supported (1setOf keyword) = color,monochrome
  sides-supported (keyword) = one-sided
  copies-supported (rangeOfInteger) = 1-99`;
+// Minimal, structurally valid PDF with real cross-reference offsets.
+function pdfFixture(pages = 1) {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Count ${pages} /Kids [${Array.from(
+      { length: pages },
+      (_, i) => `${i + 3} 0 R`,
+    ).join(" ")}] >>`,
+    ...Array.from(
+      { length: pages },
+      () =>
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+    ),
+  ];
+  let pdf = "%PDF-1.7\n";
+  const offsets = objects.map((object, i) => {
+    const offset = pdf.length;
+    pdf += `${i + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("");
+  return (
+    pdf +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  );
+}
+
 let root;
 beforeEach(() => {
   mkdirSync(".relay", { recursive: true });
   root = mkdtempSync(join(process.cwd(), ".relay/test-print-"));
   mkdirSync(join(root, ".relay"));
-  writeFileSync(join(root, "doc.pdf"), "%PDF-1.7");
+  writeFileSync(join(root, "doc.pdf"), pdfFixture());
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 function mock({
   printers = [printer],
   raster,
+  pdfPages = 1,
+  pdfError,
+  pdfOutput,
   info = attributes,
   validation = ok,
   receipt = ok + " job-id (integer) = 42",
@@ -51,6 +85,18 @@ function mock({
   );
   const scripts = [];
   const run = vi.fn((command, args, options) => {
+    if (command === "gs") {
+      expect(args).toContain("-dPDFSTOPONERROR");
+      expect(args).toContain("-dPDFSTOPONWARNING");
+      expect(args).toContain("-sDEVICE=nullpage");
+      expect(args.at(-1)).toBe(join(root, "doc.pdf"));
+      if (pdfError) throw pdfError;
+      return (
+        pdfOutput ??
+        `Processing pages 1 through ${pdfPages}.\n` +
+          Array.from({ length: pdfPages }, (_, i) => `Page ${i + 1}\n`).join("")
+      );
+    }
     if (command === "bash") {
       expect(args).toContain("PageSize=Letter fit-to-page ColorModel=Gray");
       writeFileSync(options.stdio[1], raster);
@@ -112,7 +158,7 @@ it.each([
 it("never prints on check or substituted validation", () => {
   const check = mock();
   expect(check.invoke("check").status).toBe("validated");
-  expect(check.run).toHaveBeenCalledTimes(2);
+  expect(check.run).toHaveBeenCalledTimes(3);
   const bad = mock({
     validation: ok.replace(
       "successful-ok",
@@ -120,16 +166,16 @@ it("never prints on check or substituted validation", () => {
     ),
   });
   expect(() => bad.invoke()).toThrow();
-  expect(bad.run).toHaveBeenCalledTimes(2);
+  expect(bad.run).toHaveBeenCalledTimes(3);
 });
 it("validates and submits identical strict monochrome options once", () => {
   const { invoke, run, scripts } = mock();
   expect(invoke()).toMatchObject({ status: "accepted", jobId: "42" });
-  expect(run).toHaveBeenCalledTimes(3);
+  expect(run).toHaveBeenCalledTimes(4);
   expect(scripts[1]).toContain("OPERATION Validate-Job");
   expect(scripts[2]).toContain("OPERATION Print-Job");
   expect(scripts[2]).toContain("FILE $filename");
-  expect(run.mock.calls[2][1]).toContain(join(root, "doc.pdf"));
+  expect(run.mock.calls[3][1]).toContain(join(root, "doc.pdf"));
   for (const script of scripts.slice(1)) {
     expect(
       script
@@ -153,28 +199,93 @@ it.each([new Error("timeout"), ok, "truncated", ok + " job-id (integer) = 0"])(
   (receipt) => {
     const { invoke, run } = mock({ receipt });
     expect(() => invoke()).toThrow(/Do not retry/);
-    expect(run).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenCalledTimes(4);
   },
 );
 
-it.each([8, 24])(
-  "checks the URF header before submitting %i-bit raster",
-  (bits) => {
-    const raster = Buffer.alloc(45);
-    raster.write("UNIRAST");
-    raster[12] = bits;
-    writeFileSync(join(root, "device.ppd"), "test");
-    const { invoke, scripts } = mock({
-      printers: [{ ...printer, ppd: "device.ppd", pageSize: "Letter" }],
-      info: attributes.replace("application/pdf", "image/urf"),
-      raster,
-    });
-    if (bits === 8) {
-      expect(invoke().status).toBe("accepted");
-      expect(scripts[2]).toContain("document-format image/urf");
-    } else {
-      expect(() => invoke()).toThrow(/grayscale/);
-      expect(scripts).toHaveLength(2);
-    }
+it.each(["check", "--print"])("rejects a malformed PDF during %s", (action) => {
+  writeFileSync(join(root, "doc.pdf"), "%PDF-1.7");
+  const { invoke, scripts } = mock({ pdfError: new Error("invalid PDF") });
+  expect(() => invoke(action)).toThrow(/PDF validation failed/);
+  expect(scripts).toHaveLength(1);
+});
+
+it.each([
+  "",
+  "Processing pages 1 through 2.\nPage 1\n",
+  "Processing pages 1 through 2.\nPage 1\nPage 3\n",
+])("rejects unverified PDF page count %s", (pdfOutput) => {
+  const { invoke, scripts } = mock({ pdfOutput });
+  expect(() => invoke()).toThrow(/PDF page count/);
+  expect(scripts).toHaveLength(1);
+});
+
+function rasterFixture(bits, declared = bits.length) {
+  const file = Buffer.alloc(12);
+  file.write("UNIRAST");
+  file.writeUInt32BE(declared, 8);
+  const pages = bits.map((b) => {
+    const h = Buffer.alloc(32);
+    h[0] = b;
+    h[1] = b === 8 ? 0 : 1;
+    h[2] = 1;
+    h.writeUInt32BE(4, 12);
+    h.writeUInt32BE(3, 16);
+    h.writeUInt32BE(300, 20);
+    // Two identical rows (repeat run followed by two literal pixels),
+    // then one white row using the clear-to-end control.
+    return Buffer.concat([h, Buffer.from([1, 1, 0, 255, 4, 5, 0, 128])]);
+  });
+  return Buffer.concat([file, ...pages]);
+}
+
+function rasterMock(raster, pdfPages = 2) {
+  writeFileSync(join(root, "doc.pdf"), pdfFixture(pdfPages));
+  writeFileSync(join(root, "device.ppd"), "test");
+  return mock({
+    printers: [{ ...printer, ppd: "device.ppd", pageSize: "Letter" }],
+    info: attributes.replace("application/pdf", "image/urf"),
+    raster,
+    pdfPages,
+  });
+}
+
+it.each([0, 2, 0xffffffff])(
+  "accepts two complete grayscale pages with declared count %i",
+  (declared) => {
+    const { invoke, scripts } = rasterMock(rasterFixture([8, 8], declared));
+    expect(invoke().status).toBe("accepted");
+    expect(scripts[2]).toContain("document-format image/urf");
   },
 );
+
+it.each([
+  [24, 8],
+  [8, 24],
+])("rejects color on any page: %j", (bits, second) => {
+  const { invoke, scripts } = rasterMock(rasterFixture([bits, second]));
+  expect(() => invoke()).toThrow(/grayscale/);
+  expect(scripts).toHaveLength(2);
+});
+
+it.each([
+  ["truncated pixels", rasterFixture([8, 8]).subarray(0, -1)],
+  ["missing page", rasterFixture([8], 0)],
+  ["extra page", rasterFixture([8, 8, 8], 0)],
+  ["wrong page count", rasterFixture([8, 8], 3)],
+  ["trailing data", Buffer.concat([rasterFixture([8, 8]), Buffer.from([0])])],
+])("rejects %s", (_, raster) => {
+  const { invoke, scripts } = rasterMock(raster);
+  expect(() => invoke()).toThrow(/URF/);
+  expect(scripts).toHaveLength(2);
+});
+
+it("rejects an overflowing pixel run or row repeat", () => {
+  for (const index of [44, 45]) {
+    const raster = rasterFixture([8, 8]);
+    raster[index] = 127;
+    const { invoke, scripts } = rasterMock(raster);
+    expect(() => invoke()).toThrow(/Invalid URF/);
+    expect(scripts).toHaveLength(2);
+  }
+});

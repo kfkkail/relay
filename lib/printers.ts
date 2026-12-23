@@ -63,7 +63,7 @@ export async function queueAliasPrint(
   file: string,
   input: z.infer<typeof aliasPrint>,
   inline = false,
-  png?: Buffer,
+  png?: { bytes: Buffer; hash: string; name: string },
 ) {
   const start = performance.now();
   const db = createAdminClient();
@@ -79,9 +79,11 @@ export async function queueAliasPrint(
     },
   };
   const { data, error } = png
-    ? await db.rpc("queue_png_handoff", {
+    ? await db.rpc("queue_direct_png", {
         ...args,
-        p_png: png.toString("base64"),
+        p_png: png.bytes.toString("base64"),
+        p_sha: png.hash,
+        p_name: png.name,
       })
     : await db.rpc("queue_alias_print", { ...args, p_inline: inline });
   if (png && error?.code === "PGRST202") return null;

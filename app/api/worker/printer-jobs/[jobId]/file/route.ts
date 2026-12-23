@@ -38,10 +38,34 @@ export async function GET(
       file.mime_type !== job.file.mime_type
     )
       return fail(410);
-    const { data: blob, error } = await db.storage
-      .from(bucket)
-      .download(job.file.id);
-    if (error || !blob) return fail(503);
+    // Legacy workers claim without inline bytes. Only serve a handoff for
+    // the authenticated working job and its verified, unexpired upload.
+    let blob: Blob | null = null;
+    if (file.mime_type === "image/png" && file.byte_size <= 65536) {
+      const { data: row, error } = await db
+        .from("print_handoffs")
+        .select("payload")
+        .eq("job_id", jobId)
+        .eq("upload_id", job.file.id)
+        .gt("expires_at", new Date().toISOString())
+        .maybeSingle();
+      if (error) return fail(503);
+      if (row) {
+        if (typeof row.payload !== "string" || !row.payload.startsWith("\\x"))
+          return fail(422);
+        blob = new Blob(
+          [new Uint8Array(Buffer.from(row.payload.slice(2), "hex"))],
+          { type: file.mime_type },
+        );
+      }
+    }
+    if (!blob) {
+      const { data, error } = await db.storage
+        .from(bucket)
+        .download(job.file.id);
+      if (error || !data) return fail(503);
+      blob = data;
+    }
     if (
       blob.type !== file.mime_type ||
       blob.size !== file.byte_size ||

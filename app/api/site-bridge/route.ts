@@ -2,6 +2,8 @@ import {
   getPrinterDashboard,
   getPrintStatus,
   queuePrinter,
+  queuePrinterByAlias,
+  printerAlias,
 } from "@/lib/printers";
 import { ApiError } from "@/lib/api-error";
 import { headers, uuid, siteOwner } from "@/lib/site-auth";
@@ -77,6 +79,29 @@ export async function POST(request: Request) {
           { data: [await getPrintStatus(owner, args.job_id)] },
           { headers },
         );
+      if (
+        (body.tool === "print_document" || body.tool === "print_photo") &&
+        exactKeys(["tool", "request_id", "printer_alias", "attachment_id"]) &&
+        typeof args.request_id === "string" &&
+        uuid.test(args.request_id) &&
+        typeof args.attachment_id === "string" &&
+        uuid.test(args.attachment_id) &&
+        printerAlias.safeParse(args.printer_alias).success
+      ) {
+        return Response.json(
+          {
+            data: [
+              await queuePrinterByAlias(owner, {
+                id: args.request_id,
+                kind: body.tool === "print_photo" ? "photo" : "print",
+                alias: printerAlias.parse(args.printer_alias),
+                file: args.attachment_id,
+              }),
+            ],
+          },
+          { headers },
+        );
+      }
       if (
         (body.tool === "print_document" || body.tool === "print_photo") &&
         exactKeys(["tool", "request_id", "printer_id", "attachment_id"]) &&

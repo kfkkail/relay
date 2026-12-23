@@ -25,7 +25,10 @@ export async function POST(request: Request) {
           headers: { "Cache-Control": "no-store" },
         });
     }
-    const { data, error } = await supabase.rpc("claim_next_run_with_chat", {
+    const { data, error } = await supabase.rpc("claim_agent_run", {
+      p_site_files:
+        Array.isArray(body?.capabilities) &&
+        body.capabilities.includes("site_files"),
       p_worker_id: worker.id,
       p_include_chat: body?.chat === true,
     });

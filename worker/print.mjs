@@ -23,7 +23,8 @@ import {
   glossyPhotoReady,
   isLabelPrinter,
   loadedLabelMedia,
-  CONTINUOUS_LABEL_LENGTH_MM,
+  isContinuousRoll,
+  mediaDimensions,
 } from "./printer-media.mjs";
 
 function requireValue(condition, message) {
@@ -93,7 +94,7 @@ const requested = [
   "urf-supported",
 ];
 
-function jobOptions(p, attrs) {
+export function jobOptions(p, attrs) {
   requireValue(
     attrs["printer-uuid"] === p.uuid &&
       attrs["printer-make-and-model"] === p.model,
@@ -127,7 +128,7 @@ function jobOptions(p, attrs) {
       "Unsupported label print path",
     );
   for (const [key, value] of [
-    ["media-ready", p.media],
+    ...(photo || p.media === LETTER ? [["media-ready", p.media]] : []),
     ["document-format-supported", format],
     ["print-color-mode-supported", photo ? "color" : "monochrome"],
     ["sides-supported", "one-sided"],
@@ -140,6 +141,20 @@ function jobOptions(p, attrs) {
     /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
     "Cannot verify one copy",
   );
+  const roll = isContinuousRoll(p.media) ? mediaDimensions(p.media) : null;
+  const margins = ["top", "bottom", "left", "right"]
+    .map((side, i) => {
+      const key = "media-" + side + "-margin";
+      const value = attrs["media-col-ready"]?.match(
+        new RegExp(key + "=([0-9]+)(?=[ ,}])"),
+      )?.[1];
+      const fallback = roll?.widthMm === 62 ? (i < 2 ? 303 : 154) : undefined;
+      return value || fallback
+        ? ` MEMBER integer ${key} ${value ?? fallback}`
+        : "";
+    })
+    .filter(Boolean)
+    .join("\n");
   const mediaOption = photo
     ? `ATTR collection media-col {
  MEMBER collection media-size {
@@ -148,18 +163,15 @@ function jobOptions(p, attrs) {
  }
  MEMBER keyword media-type photographic-glossy
  }`
-    : p.media === "roll_current_62x0mm"
+    : roll
       ? `ATTR collection media-col {
  MEMBER collection media-size {
-  MEMBER integer x-dimension 6200
-  MEMBER integer y-dimension ${CONTINUOUS_LABEL_LENGTH_MM * 100}
+  MEMBER integer x-dimension ${Math.round(roll.widthMm * 100)}
+  MEMBER integer y-dimension ${Math.round(roll.heightMm * 100)}
  }
  MEMBER keyword media-source main
  MEMBER keyword media-type roll
- MEMBER integer media-top-margin 303
- MEMBER integer media-bottom-margin 303
- MEMBER integer media-left-margin 154
- MEMBER integer media-right-margin 154
+${margins}
  }`
       : "ATTR keyword media " + p.media;
   return `ATTR mimeMediaType document-format ${format}

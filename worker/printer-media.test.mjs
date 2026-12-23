@@ -15,7 +15,8 @@ import {
   setupPrinter,
   testPdf,
 } from "./native-printer-child.mjs";
-import { renderDirect, printCommand } from "./print.mjs";
+import { continuousRollLabel } from "../lib/continuous-roll";
+import { renderDirect, printCommand, jobOptions } from "./print.mjs";
 const uuid = "urn:uuid:11111111-2222-3333-4444-555555555555";
 const uri = "ipp://192.168.1.235:631/ipp/print";
 const roll = "roll_current_62x0mm";
@@ -44,7 +45,7 @@ it("detects a 62 mm continuous roll, not the default label", () => {
     loadedLabelMedia({
       ...attrs,
       "media-col-ready":
-        "{media-size={x-dimension=6200 y-dimension=1271-100000}}",
+        "{media-size={x-dimension=6200 y-dimension=1271-1270}}",
     }),
   ).toBeNull();
   expect(loadedLabelMedia({ ...attrs, "media-col-ready": "" })).toBeNull();
@@ -57,6 +58,70 @@ it("detects a 62 mm continuous roll, not the default label", () => {
   expect(mediaDimensions("custom_bad_100000x100000mm")).toBeNull();
   expect(directResolution({ "urf-supported": "SRGB24,RS300" })).toBeNull();
   expect(directResolution({ "urf-supported": "W8,RS300-600" })).toBe(300);
+});
+it.each([
+  [12, 1270],
+  [29, 1500],
+  [38, 1271],
+  [62, 1270],
+  [62, 2000],
+])("uses the loaded %i mm roll's minimum of %i hundredths", (width, min) => {
+  const loaded = {
+    ...attrs,
+    "media-ready": `roll_current_${width}x0mm`,
+    "media-col-ready": `{media-size={x-dimension=${width * 100} y-dimension=${min}-100000} media-left-margin=101 media-type=roll}`,
+  };
+  const device = discoveredDevice(uri, loaded, ".", { printers: [] });
+  expect(device.supported).toBe(true);
+  const { media } = device;
+  expect(continuousRollLabel(media)).toBe(
+    `${width} × ${min / 100} mm (continuous roll)`,
+  );
+  expect(rasterGeometry(media, 300)).toMatchObject({
+    width: Math.round((width * 300) / 25.4),
+    height: Math.round((min * 300) / 2540),
+  });
+  expect(testPdf(media).toString()).toContain(
+    `/MediaBox [0 0 ${(width * 72) / 25.4} ${((min / 100) * 72) / 25.4}]`,
+  );
+  const printer = { ...device, directDpi: 300 };
+  const options = jobOptions(printer, loaded);
+  expect(options).toContain(`x-dimension ${width * 100}`);
+  expect(options).toContain(`y-dimension ${min}`);
+  expect(options).toContain("media-left-margin 101");
+  expect(options).not.toContain("relay_roll");
+  expect(() =>
+    jobOptions(printer, {
+      ...loaded,
+      "media-col-ready": loaded["media-col-ready"].replace(
+        min + "-",
+        min + 1 + "-",
+      ),
+    }),
+  ).toThrow(/label/);
+});
+it("rejects mismatched widths, ambiguous collections and unsafe cuts", () => {
+  for (const col of [
+    attrs["media-col-ready"].replace("6200", "2900"),
+    attrs["media-col-ready"] + "," + attrs["media-col-ready"],
+    attrs["media-col-ready"].replace("1270", "0"),
+    attrs["media-col-ready"].replace("1270", "30001"),
+    attrs["media-col-ready"].replace("1270-100000", "1270"),
+  ])
+    expect(loadedLabelMedia({ ...attrs, "media-col-ready": col })).toBeNull();
+});
+it("keeps the physical dimensions and keyword on die-cut stock", () => {
+  const media = "om_label_29x90mm";
+  const loaded = {
+    ...attrs,
+    "media-ready": media,
+    "media-col-ready": "{media-size={x-dimension=2900 y-dimension=9000}}",
+  };
+  const device = discoveredDevice(uri, loaded, ".", { printers: [] });
+  expect(mediaDimensions(device.media)).toEqual({ widthMm: 29, heightMm: 90 });
+  expect(jobOptions({ ...device, directDpi: 300 }, loaded)).toContain(
+    "ATTR keyword media " + media,
+  );
 });
 it("supports direct grayscale setup for the live printer capabilities without a PPD", async () => {
   const root = mkdtempSync(join(tmpdir(), "relay-label-"));

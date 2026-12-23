@@ -1,7 +1,7 @@
 // Only recognized paper keywords with bounded physical dimensions are usable.
-// Use the shortest cut advertised for the Brother 62 mm continuous roll.
-// The printer must advertise that length in the loaded media-size range.
-export const CONTINUOUS_LABEL_LENGTH_MM = 12.7;
+const legacyRoll = "roll_current_62x0mm";
+export const isContinuousRoll = (media) =>
+  media === legacyRoll || media.startsWith("relay_roll_");
 export const PHOTO = "na_5x7_5x7in";
 export const LETTER = "na_letter_8.5x11in";
 export const isLabelPrinter = (model) =>
@@ -16,36 +16,44 @@ export function mediaDimensions(keyword) {
   const factor = m[3] === "in" ? 25.4 : 1;
   const widthMm = Number(m[1]) * factor,
     heightMm = Number(m[2]) * factor;
-  if (keyword === "roll_current_62x0mm")
-    return { widthMm: 62, heightMm: CONTINUOUS_LABEL_LENGTH_MM };
+  if (keyword === legacyRoll) return { widthMm: 62, heightMm: 12.7 };
   return widthMm >= 10 && widthMm <= 63 && heightMm >= 10 && heightMm <= 300
     ? { widthMm, heightMm }
     : null;
 }
-export function continuousRollReady(attrs) {
-  // ipptool renders nested collection members inline. Require a single
-  // loaded collection and an integer 62 mm width / explicit length range.
-  const col = attrs["media-col-ready"] ?? "";
-  const x = [...col.matchAll(/\bx-dimension\s*=\s*(\d+)\b/g)];
-  const y = [...col.matchAll(/\by-dimension\s*=\s*(\d+)\s*-\s*(\d+)\b/g)];
-  return (
-    x.length === 1 &&
-    y.length === 1 &&
-    Number(x[0][1]) === 6200 &&
-    Number(y[0][1]) <= CONTINUOUS_LABEL_LENGTH_MM * 100 &&
-    Number(y[0][2]) >= CONTINUOUS_LABEL_LENGTH_MM * 100
-  );
-}
+// Save both dimensions in the media snapshot so a changed minimum also
+// invalidates queued jobs. This internal name is never sent as an IPP keyword.
 export function loadedLabelMedia(attrs) {
-  const ready = [...new Set((attrs["media-ready"] ?? "").split(/,\s*/))].filter(
-    (m) =>
-      m !== LETTER &&
-      m !== PHOTO &&
-      mediaDimensions(m) &&
-      (m !== "roll_current_62x0mm" || continuousRollReady(attrs)),
-  );
-  // If the printer reports multiple sizes, do not choose a roll arbitrarily.
-  return ready.length === 1 ? ready[0] : null;
+  const ready = [...new Set((attrs["media-ready"] ?? "").split(/,\s*/))];
+  if (ready.length !== 1) return null;
+  const [keyword] = ready;
+  const roll = /^roll_current_(\d{1,2}(?:\.\d{1,2})?)x0mm$/.exec(keyword);
+  if (!roll)
+    return keyword !== LETTER &&
+      keyword !== PHOTO &&
+      !keyword.startsWith("relay_roll_") &&
+      mediaDimensions(keyword)
+      ? keyword
+      : null;
+  const col = attrs["media-col-ready"] ?? "";
+  if (/}\s*,?\s*{/.test(col) || col.match(/\bmedia-size\s*=/g)?.length !== 1)
+    return null;
+  const size = /\bmedia-size\s*=\s*{([^{}]+)}/.exec(col)?.[1] ?? "";
+  const x = [...size.matchAll(/\bx-dimension\s*=\s*([^,\s]+)/g)];
+  const y = [...size.matchAll(/\by-dimension\s*=\s*([^,\s]+)/g)];
+  if (x.length !== 1 || y.length !== 1 || !/^\d+$/.test(x[0][1])) return null;
+  const range = /^(\d+)-(\d+)$/.exec(y[0][1]);
+  const width = Number(x[0][1]) / 100;
+  if (
+    !range ||
+    width !== Number(roll[1]) ||
+    Number(range[1]) > Number(range[2])
+  )
+    return null;
+  const length = Number(range[1]) / 100;
+  if (width === 62 && length === 12.7) return legacyRoll;
+  const profile = `relay_roll_${width}x${length}mm`;
+  return mediaDimensions(profile) ? profile : null;
 }
 export function directResolution(attrs, media = LETTER) {
   const caps = (attrs["urf-supported"] ?? "").split(/,\s*/);

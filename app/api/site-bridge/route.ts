@@ -1,3 +1,4 @@
+import { continuousRollLabel } from "@/lib/continuous-roll";
 import {
   getPrinterDashboard,
   getPrintStatus,
@@ -59,9 +60,7 @@ export async function POST(request: Request) {
                       )
                       ? "Not detected"
                       : "Letter"
-                    : p.device.media === "roll_current_62x0mm"
-                      ? "62 x 50 mm (continuous roll)"
-                      : p.device.media,
+                    : (continuousRollLabel(p.device.media) ?? p.device.media),
             })),
           },
           { headers },

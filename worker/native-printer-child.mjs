@@ -208,7 +208,7 @@ export function discoveredDevice(uri, attrs, root, config) {
               attrs["media-supported"] &&
               !includes(attrs, "media-supported", media)
             ? "Printer does not support Letter paper."
-            : !includes(attrs, "media-ready", device.media)
+            : !label && !includes(attrs, "media-ready", device.media)
               ? "The configured paper or label is not reported as loaded."
               : !includes(attrs, "print-color-mode-supported", "monochrome")
                 ? "Printer does not advertise monochrome mode."

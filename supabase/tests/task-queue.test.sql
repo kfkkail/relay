@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(8);
+select plan(9);
 insert into auth.users(id) values ('00000000-0000-4000-8000-000000000081');
 insert into public.tasks(id,user_id,title) values
 ('00000000-0000-4000-8000-000000000082','00000000-0000-4000-8000-000000000081','Queue test');
@@ -20,5 +20,11 @@ select is((select count(*)::integer from public.run_attachments where attachment
 select throws_ok($$select public.queue_task('00000000-0000-4000-8000-000000000082')$$,'P0001','This task already has an active run','Duplicate queue is rejected');
 select is((select count(*)::integer from public.events where task_id='00000000-0000-4000-8000-000000000082' and type='run.queued'),1,'Exactly one queue event');
 reset role;
+insert into public.runs(task_id,user_id,attempt,status,deliverable)
+  select task_id,user_id,2,'failed',deliverable from public.runs
+  where task_id='00000000-0000-4000-8000-000000000082';
+select is((select count(*)::integer from realtime.messages
+  where topic='relay-worker-wakeup:00000000-0000-4000-8000-000000000081' and event='queued'),
+  1,'Only the queued agent insert wakes the worker, not the failed run');
 select * from finish();
 rollback;

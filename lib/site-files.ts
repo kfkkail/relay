@@ -44,3 +44,64 @@ export async function validFile(bytes: Buffer, type: string) {
     return false;
   }
 }
+
+export class SiteFileError extends Error {
+  constructor(readonly status: number) {
+    super("Invalid print attachment");
+  }
+}
+
+export async function readSiteFile(request: Request) {
+  const type = request.headers.get("content-type") ?? "";
+  const ext = extensions.get(type);
+  const name = request.headers.get("x-file-name") ?? "";
+  const hash = request.headers.get("x-content-sha256") ?? "";
+  const size = Number(request.headers.get("content-length"));
+  if (
+    !ext ||
+    !name ||
+    name.length > 255 ||
+    !Number.isSafeInteger(size) ||
+    size < 1 ||
+    !request.body ||
+    !/^[a-f0-9]{64}$/.test(hash)
+  )
+    throw new SiteFileError(400);
+  if (size > maxBytes) throw new SiteFileError(413);
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  const reader = request.body.getReader();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.length;
+    if (length > size) {
+      await reader.cancel();
+      throw new SiteFileError(413);
+    }
+    chunks.push(value);
+  }
+  const bytes = Buffer.concat(chunks);
+  if (
+    length !== size ||
+    digest(bytes) !== hash ||
+    !(await validFile(bytes, type))
+  )
+    throw new SiteFileError(422);
+  const stem =
+    name
+      .split(/[\\/]/)
+      .pop()
+      ?.replace(/\.[^.]*$/, "")
+      .replace(/[^A-Za-z0-9_-]/g, "_")
+      .slice(0, 80) || "file";
+  return {
+    bytes,
+    metadata: {
+      file_name: stem + "." + ext,
+      mime_type: type,
+      byte_size: size,
+      sha256: hash,
+    },
+  };
+}

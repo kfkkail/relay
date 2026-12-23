@@ -26,6 +26,10 @@ export async function POST(request: Request) {
           { headers: { "Cache-Control": "no-store" } },
         );
     }
+    // A saturated agent scheduler may request only the lightweight print slot.
+    // Never return a model/vehicle job for that extra slot.
+    if (body.native_only === true)
+      return new NextResponse(null, { status: 204 });
     if (
       Array.isArray(body.capabilities) &&
       body.capabilities.includes("vehicle_search")

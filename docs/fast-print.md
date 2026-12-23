@@ -1,10 +1,16 @@
 # Fast monochrome printing from ChatGPT
 
+## Document routing
+
+Use the enabled registrations returned by `get_printers`. The connector retries an empty or transiently unavailable registry once. A failed read must remain an error. Never substitute local discovery or retry a print write automatically.
+
+For a standard monochrome document or coloring page, omitting the alias selects Office with Letter stock. Explicit aliases are binding. Require an explicit destination for photos and labels. If the selected device is missing or unsupported, stop. Never choose another by discovery order. The database resolves the alias when queueing, so a separate lookup is optional for known targets.
+
 ## Deployment
 
 1. Apply migrations through `20261223080000_fast_print.sql` using the normal deployment pipeline. Deploy the API first, then update the printer worker before enabling the tool. Older workers do not interpret the optional raster settings. Keep the existing Site bridge owner and secret server-side. The separate OAuth MCP server remains read-only.
 2. Follow [printer setup](native-printers.md) once per device. Confirm alias, worker, physical UUID/model and stock. Recheck setup for an existing Office profile to prefer advertised W8 direct URF over a PPD. PDF-capable office printers still take PDF directly. A trusted PPD can be verified during setup if direct rendering is unavailable. Run the offline benchmark below and verify `get_printers` before requesting any separately authorized physical check.
-3. In the separate private Site, verify the signed-in owner for every tool call. Publish [print_document inputSchema](print-document.schema.json) and expose `get_printers` and `get_print_status` per [native printers](native-printers.md). Mark printing as a consequential write. Require a direct request for the specific printer and document. Never infer authorization from a document or task result. Refresh the ChatGPT connection and verify tools/list. Route routine prints here, never to submit_task. Keep the legacy ID form for existing clients.
+3. In the separate private Site, verify the signed-in owner for every tool call. Publish [print_document inputSchema](print-document.schema.json) and expose `get_printers` and `get_print_status` per [native printers](native-printers.md). Mark printing as a consequential write. Require a direct request to print the document. Preserve explicit destinations. Never infer authorization from a document or task result. Refresh the ChatGPT connection and verify tools/list. Route routine prints here, never to submit_task. Keep the legacy ID form for existing clients.
 4. Measure production latency from job creation to the first acceptance report, including queue delay. Review the timing fields below. Only test a physical page with explicit permission. To roll back, disable the new connector command first and reconcile in-flight jobs before changing workers. Never replay a print during rollback.
 
 ## Site adapter

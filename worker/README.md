@@ -340,10 +340,10 @@ Set the option back to `off` and restart to revert.
 ## Optional direct monochrome printing
 
 The managed install clones the full repository and updates fast-forward it.
-Both include `worker/print.mjs`. Codex runs receive its absolute path in
-`RELAY_PRINT_HELPER`, even when the task workspace is a separate checkout.
-Run the commands below from the configured workspace. For manual use set
-`RELAY_PRINT_HELPER` to the absolute path of that script first.
+Both include `worker/print.mjs` for standalone maintenance. Agent tasks
+use the native connector for printing and cannot use this legacy CLI. Run
+the examples below from the configured workspace with a shell variable
+named PRINT_SCRIPT pointing to the absolute script path.
 
 Use trusted local tools. Direct PDF printing needs Node, Ghostscript and CUPS
 `ipptool` (Debian packages `ghostscript` and `cups-ipp-utils`). Optional DNS-SD
@@ -351,8 +351,8 @@ discovery uses `ippfind`. Skip discovery if multicast is unavailable. No local
 queue, running cupsd, service installation or printer default changes are needed.
 
 ```bash
-node "$RELAY_PRINT_HELPER" discover
-node "$RELAY_PRINT_HELPER" inspect ipps://printer.example/ipp/print
+node "$PRINT_SCRIPT" discover
+node "$PRINT_SCRIPT" inspect ipps://printer.example/ipp/print
 ```
 
 Discovery only lists endpoints. Verify the physical device and prefer IPPS.
@@ -394,10 +394,10 @@ for both PDF and URF validation.
 
 ```bash
 # Check capabilities and Validate-Job without submitting a document
-node "$RELAY_PRINT_HELPER" check Desk document.pdf
+node "$PRINT_SCRIPT" check Desk document.pdf
 
 # Only after explicit authorization for one monochrome copy
-node "$RELAY_PRINT_HELPER" --print Desk document.pdf
+node "$PRINT_SCRIPT" --print Desk document.pdf
 ```
 
 The alias must resolve uniquely, ignoring case. Both commands verify identity,

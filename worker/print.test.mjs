@@ -319,3 +319,15 @@ it.each(["ok", "changed", "denied"])(
     ).toHaveLength(scenario === "ok" ? 1 : 0);
   },
 );
+
+it("blocks agent discovery and legacy printing before reading local aliases", () => {
+  vi.stubEnv("RELAY_AGENT_TASK", "1");
+  const run = vi.fn();
+  try {
+    for (const args of [["discover"], ["--print", "Office", "doc.pdf"]])
+      expect(() => printCommand(args, root, run)).toThrow("print_document");
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

@@ -181,6 +181,7 @@ process.stdout.write(JSON.stringify({ resultMarkdown: JSON.stringify(process.arg
       SSH_AUTH_SOCK: "/tmp/agent.sock",
       GH_TOKEN: "github-token",
       RELAY_WORKER_TOKEN: "relay-secret",
+      RELAY_PRINT_HELPER: "/legacy/print.mjs",
       OPENAI_API_KEY: "api-secret",
       AUTODEV_API_KEY: "vehicle-secret",
       SUPABASE_JWT_SECRET: "signing-secret",
@@ -194,7 +195,8 @@ process.stdout.write(JSON.stringify({ resultMarkdown: JSON.stringify(process.arg
       GH_TOKEN: "github-token",
       GIT_TERMINAL_PROMPT: "0",
     });
-    expect(env.RELAY_PRINT_HELPER).toBe(join(import.meta.dirname, "print.mjs"));
+    expect(env.RELAY_PRINT_HELPER).toBeUndefined();
+    expect(env.RELAY_AGENT_TASK).toBe("1");
     expect(env.RELAY_WORKER_TOKEN).toBeUndefined();
     expect(env.RELAY_COMMAND_PATH).toBeUndefined();
     expect(env.OPENAI_API_KEY).toBeUndefined();

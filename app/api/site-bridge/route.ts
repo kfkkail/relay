@@ -1,5 +1,6 @@
+import { requestsNativePrint } from "@/lib/print-routing";
 import {
-  getPrinterDashboard,
+  listRegisteredPrinters,
   getPrintStatus,
   queuePrinter,
   stagedPrint,
@@ -40,7 +41,7 @@ export async function POST(request: Request) {
     ].includes(body.tool as string)
   ) {
     try {
-      if (body.tool === "print_document" && "printer_alias" in body) {
+      if (body.tool === "print_document" && !("printer_id" in body)) {
         const parsed = stagedPrint.safeParse(args);
         if (!parsed.success) return invalid();
         const { request_id, attachment_id } = parsed.data;
@@ -59,10 +60,10 @@ export async function POST(request: Request) {
         );
       }
       if (body.tool === "get_printers" && exactKeys(["tool"])) {
-        const dashboard = await getPrinterDashboard(owner);
+        const printers = await listRegisteredPrinters(owner);
         return Response.json(
           {
-            data: dashboard.printers.map((p) => ({
+            data: printers.map((p) => ({
               id: p.id,
               alias: p.alias,
               model: p.device.model,
@@ -156,6 +157,11 @@ export async function POST(request: Request) {
       typeof args.deliverable !== "string"
     )
       return invalid();
+    if (requestsNativePrint(args.title, args.instructions))
+      return Response.json(
+        { error: "Use print_document for physical printing." },
+        { status: 400, headers },
+      );
     let deliverable;
     try {
       deliverable = parseDeliverable(args.deliverable);

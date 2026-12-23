@@ -88,6 +88,32 @@ export async function receiveFile(request: Request, print: boolean) {
       byte_size: printable.length,
       sha256: printable === bytes ? hash : digest(printable),
     };
+    if (
+      options &&
+      type === "image/png" &&
+      printable.length <= 65536 &&
+      options.media === "na_letter_8.5x11in"
+    ) {
+      const receipt = await queueAliasPrint(owner, task, id, options, true, {
+        bytes: printable,
+        hash: metadata.sha256,
+        name: metadata.file_name,
+      });
+      if (receipt)
+        return Response.json(
+          {
+            data: [
+              {
+                ...receipt,
+                transfer: "direct_png",
+                validation_ms: Math.round(validated - received),
+                server_ms: Math.round(performance.now() - start),
+              },
+            ],
+          },
+          { headers, status: 202 },
+        );
+    }
     const db = createAdminClient();
     // Reserve before writing so interrupted uploads are swept too.
     const table = db.from("site_uploads");
@@ -103,23 +129,6 @@ export async function receiveFile(request: Request, print: boolean) {
       cacheControl: "0",
     });
     if (uploaded.error) return fail(503);
-    if (
-      options &&
-      type === "image/png" &&
-      printable.length <= 65536 &&
-      options.media === "na_letter_8.5x11in"
-    ) {
-      const receipt = await queueAliasPrint(
-        owner,
-        task,
-        id,
-        options,
-        true,
-        printable,
-      );
-      if (receipt)
-        return Response.json({ data: [receipt] }, { headers, status: 202 });
-    }
     const ready = await db
       .from("site_uploads")
       .update({ ready: true })

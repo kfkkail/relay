@@ -28,6 +28,6 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!api/worker(?:/|$)|api/mcp(?:/|$)|\\.well-known/oauth-protected-resource(?:/|$)|_next/static|_next/image|favicon.ico|icon.svg|sw.js).*)",
+    "/((?!api/worker(?:/|$)|api/mcp(?:/|$)|api/site-bridge(?:/|$)|\\.well-known/oauth-protected-resource(?:/|$)|_next/static|_next/image|favicon.ico|icon.svg|sw.js).*)",
   ],
 };

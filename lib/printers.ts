@@ -18,6 +18,7 @@ export const deviceSchema = z
     media: z.literal("na_letter_8.5x11in"),
     supported: z.boolean(),
     format: z.enum(["pdf", "urf", "unsupported"]),
+    reason: z.string().max(300).optional(),
   })
   .strict();
 export const printerAction = z.discriminatedUnion("action", [
@@ -40,6 +41,13 @@ export const printerAction = z.discriminatedUnion("action", [
     .object({ action: z.literal("rename"), printer_id: printerId, alias })
     .strict(),
   z.object({ action: z.literal("remove"), printer_id: printerId }).strict(),
+  z
+    .object({
+      action: z.literal("setup"),
+      request_id: printerId,
+      printer_id: printerId,
+    })
+    .strict(),
   z
     .object({
       action: z.literal("test"),
@@ -100,7 +108,7 @@ export async function queuePrinter(
   owner: string,
   input: {
     id: string;
-    kind: "discover" | "test" | "print";
+    kind: "discover" | "setup" | "test" | "print";
     worker?: string;
     printer?: string;
     file?: string;
@@ -121,6 +129,11 @@ export async function queuePrinter(
     error?.message === "Invalid print attachment"
   )
     throw new ApiError(error.message, 400);
+  if (error?.message === "Printer setup required")
+    throw new ApiError(
+      "Printer setup required. Open Settings → Printers.",
+      409,
+    );
   if (error || data !== input.id.toLowerCase())
     throw new ApiError(
       "Submission outcome unknown. Retry using the same request ID.",
@@ -141,10 +154,11 @@ export async function updatePrinter(
         kind: "discover",
         worker: input.worker_id,
       });
+    case "setup":
     case "test":
       return queuePrinter(owner, {
         id: input.request_id,
-        kind: "test",
+        kind: input.action,
         printer: input.printer_id,
       });
     case "register": {
@@ -158,7 +172,7 @@ export async function updatePrinter(
         throw new ApiError("Printer alias or device already registered.", 409);
       if (error?.message === "Invalid discovery selection")
         throw new ApiError(
-          "Discovery has expired or printer is unsupported. Discover again.",
+          "Discovery has expired or the printer identity is invalid. Discover again.",
           400,
         );
       if (error) throw new ApiError("Could not register printer.", 503);

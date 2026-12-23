@@ -73,6 +73,7 @@ const requested = [
   "printer-make-and-model",
   "printer-is-accepting-jobs",
   "media-ready",
+  "media-supported",
   "document-format-supported",
   "print-color-mode-supported",
   "sides-supported",

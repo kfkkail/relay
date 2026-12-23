@@ -82,6 +82,17 @@ export async function runPrinterJob(
       await send({ action: "discovered", devices });
       return;
     }
+    if (job.kind === "setup") {
+      const device = await call({ action: "setup", printer: job.printer, pdf });
+      await send({
+        action: "setup",
+        device,
+        message: device.supported
+          ? "Printer setup verified. Ready for a test page."
+          : device.reason || "Printer setup is incomplete.",
+      });
+      return;
+    }
     if (!["test", "print"].includes(job.kind))
       throw new Error("Unknown native printer job");
     if (job.kind === "print") {

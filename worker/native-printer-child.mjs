@@ -75,7 +75,31 @@ function normalize(s) {
     .replace(/[^a-z0-9]/g, "")
     .replace(/series$/, "");
 }
-function trustedPpd(root, config, device) {
+function matchesProfile(root, path, device, explicit = false) {
+  const file = localFile(root, path);
+  if (
+    !file ||
+    (!explicit && file !== resolve(root, path)) ||
+    statSync(file).size > 2 * 1024 * 1024
+  )
+    return null;
+  const content = readFileSync(file, "utf8");
+  const models = [
+    ...content.matchAll(/^\*(?:ModelName|NickName):\s*"([^"]+)"/gm),
+  ]
+    .map((x) =>
+      x[1].replace(/,\s*(?:driverless|IPP Everywhere|AirPrint)(?:\b.*)?$/i, ""),
+    )
+    .map(normalize);
+  return (explicit || models.includes(normalize(device.model))) &&
+    /^\*ColorModel\s+Gray\b/m.test(content) &&
+    /^\*PageSize\s+Letter\b/m.test(content)
+    ? file
+    : null;
+}
+export function trustedPpd(root, config, device) {
+  // The previous print task may remove its temporary alias but leave the
+  // provisioned PPD. Inspect known workspace locations, not arbitrary paths.
   const old = config.printers.find(
     (p) =>
       p.uuid === device.uuid &&
@@ -83,26 +107,39 @@ function trustedPpd(root, config, device) {
       p.ppd &&
       p.pageSize === "Letter",
   );
-  if (old && localFile(root, old.ppd)) return old.ppd;
-  // Only look at pre-provisioned local profiles. Never download or accept paths from the cloud.
-  const dir = join(root, ".relay-print/etc/cups/ppd");
-  if (!existsSync(dir)) return null;
-  const matches = readdirSync(dir)
-    .filter((p) => p.endsWith(".ppd"))
-    .map((p) => localFile(root, join(dir, p)))
-    .filter(Boolean)
-    .filter((p) => {
-      const content = readFileSync(p, "utf8");
-      const models = [
-        ...content.matchAll(/^\*(?:ModelName|NickName):\s*"([^"]+)"/gm),
-      ].map((x) => normalize(x[1]));
-      return (
-        models.includes(normalize(device.model)) &&
-        /^\*ColorModel\s+Gray\b/m.test(content) &&
-        /^\*PageSize\s+Letter\b/m.test(content)
-      );
-    });
-  return matches.length === 1 ? relative(root, matches[0]) : null;
+  if (old && matchesProfile(root, old.ppd, device, true)) return old.ppd;
+  const paths = [
+    ".relay",
+    ".relay/ppd",
+    ".relay/print",
+    ".relay/print/ppd",
+    ".relay-print",
+    ".relay-print/ppd",
+    ".relay-print/etc/cups/ppd",
+  ];
+  const matches = new Set();
+  for (const path of paths) {
+    const dir = join(root, path);
+    try {
+      if (realpathSync(dir) !== dir) continue;
+      for (const p of readdirSync(dir)
+        .filter((p) => p.endsWith(".ppd"))
+        .slice(0, 64)) {
+        const match = matchesProfile(root, join(dir, p), device);
+        if (match) matches.add(match);
+      }
+    } catch {
+      /* directory not provisioned */
+    }
+  }
+  // Duplicate copies of precisely the same local profile are not ambiguous.
+  const files = [...matches];
+  if (
+    files.length &&
+    files.every((p) => readFileSync(p).equals(readFileSync(files[0])))
+  )
+    return relative(root, files[0]);
+  return null;
 }
 export function discoveredDevice(uri, attrs, root, config) {
   const device = {
@@ -118,21 +155,33 @@ export function discoveredDevice(uri, attrs, root, config) {
     device.model.length > 255
   )
     return null;
-  const common =
-    includes(attrs, "media-ready", media) &&
-    includes(attrs, "print-color-mode-supported", "monochrome") &&
-    includes(attrs, "sides-supported", "one-sided") &&
-    /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]);
   const format = includes(attrs, "document-format-supported", "application/pdf")
     ? "pdf"
     : includes(attrs, "document-format-supported", "image/urf") &&
         trustedPpd(root, config, device)
       ? "urf"
       : "unsupported";
+  const reason =
+    !includes(attrs, "document-format-supported", "application/pdf") &&
+    !includes(attrs, "document-format-supported", "image/urf")
+      ? "Printer does not advertise PDF or Apple Raster. Label media is not supported by Letter printing."
+      : attrs["media-supported"] && !includes(attrs, "media-supported", media)
+        ? "Printer does not support Letter paper. Label printing requires a separate workflow."
+        : !includes(attrs, "media-ready", media)
+          ? "Letter paper is not reported as loaded. Check the printer tray and paper settings."
+          : !includes(attrs, "print-color-mode-supported", "monochrome")
+            ? "Printer does not advertise monochrome mode."
+            : !includes(attrs, "sides-supported", "one-sided") ||
+                !/^1(-[1-9]\d*)?$/.test(attrs["copies-supported"])
+              ? "Printer does not advertise one-sided, single-copy printing."
+              : format === "unsupported"
+                ? "No matching local Letter/Gray PPD found. Set up the printer to check for an existing profile."
+                : null;
   return {
     ...device,
     format,
-    supported: Boolean(common && format !== "unsupported"),
+    supported: !reason,
+    ...(reason ? { reason } : {}),
   };
 }
 export async function discover(
@@ -149,7 +198,11 @@ export async function discover(
   }
   const endpoints = [
     ...new Set([...found, ...config.printers.map((p) => p.uri)]),
-  ].slice(0, 12);
+  ]
+    .sort(
+      (a, b) => Number(b.startsWith("ipps:")) - Number(a.startsWith("ipps:")),
+    )
+    .slice(0, 12);
   const devices = [];
   for (const endpoint of endpoints) {
     try {
@@ -160,8 +213,11 @@ export async function discover(
         root,
         config,
       );
-      if (device && !devices.some((p) => p.uuid === device.uuid))
-        devices.push(device);
+      if (device) {
+        const i = devices.findIndex((p) => p.uuid === device.uuid);
+        if (i === -1) devices.push(device);
+        else if (!devices[i].supported && device.supported) devices[i] = device;
+      }
     } catch {
       /* no usable printer at this endpoint */
     }
@@ -274,9 +330,81 @@ export async function preparePdf(input, mime, output) {
     mode: 0o600,
   });
 }
+// Setup never submits a document. Probe both local transports using the
+// saved identity, and use the real rendering / Validate-Job preflight.
+export async function setupPrinter(
+  root,
+  config,
+  device,
+  pdf,
+  command = printCommand,
+  pin = localEndpoint,
+) {
+  const saved = await pin(device.uri);
+  if (saved !== device.uri)
+    throw new Error("Printer address changed; discover again");
+  const endpoints = [...new Set([saved.replace(/^ipp:/, "ipps:"), saved])];
+  let candidate = null;
+  let failedPreflight = false;
+  for (const uri of endpoints) {
+    try {
+      const found = discoveredDevice(
+        uri,
+        command(["inspect", uri], root, undefined, config),
+        root,
+        config,
+      );
+      if (!found || found.uuid !== device.uuid || found.model !== device.model)
+        continue;
+      if (!candidate || found.supported) candidate = found;
+      if (!found.supported) continue;
+      const p = { ...found, alias: "selected" };
+      if (found.format === "urf") {
+        p.ppd = trustedPpd(root, config, found);
+        p.pageSize = "Letter";
+        if (!p.ppd) continue;
+      }
+      try {
+        writeFileSync(pdf, testPdf(), { mode: 0o600 });
+        const result = command(["check", "selected", pdf], root, undefined, {
+          bundle: config.bundle,
+          printers: [p],
+          maxPages: 1,
+        });
+        if (result.status !== "validated") throw new Error("Not validated");
+        return { ...found, supported: true };
+      } catch {
+        failedPreflight = true;
+      }
+    } catch {
+      /* try the other transport, never send a physical page */
+    }
+  }
+  if (!candidate)
+    return {
+      uri: device.uri,
+      uuid: device.uuid,
+      model: device.model,
+      media,
+      format: device.format,
+      supported: false,
+      reason:
+        "Could not verify the saved printer identity. Check its connection and discover again.",
+    };
+  if (failedPreflight)
+    return {
+      ...candidate,
+      supported: false,
+      reason:
+        "Local print preflight failed. Check the worker’s Ghostscript/CUPS tools, driver, and printer paper settings, then retry setup.",
+    };
+  return candidate;
+}
 async function execute(root, request) {
   const config = readConfig(root);
   if (request.action === "discover") return discover(root, config);
+  if (request.action === "setup")
+    return setupPrinter(root, config, request.printer, request.pdf);
   const device = request.printer;
   if (
     !device ||

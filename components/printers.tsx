@@ -54,6 +54,18 @@ const labels: Record<string, string> = {
   failed: "Failed",
   uncertain: "Uncertain — check printer before retrying",
 };
+function mediaLabel(device: Device) {
+  if (device.media === "roll_current_62x0mm")
+    return "62 × 50 mm (continuous roll)";
+  if (device.media === "na_letter_8.5x11in")
+    return /^brother\s+ql-810wc?(?:\s+series)?$/i.test(device.model)
+      ? "Roll not detected"
+      : "Letter";
+  return (
+    device.media.match(/_(\d+(?:\.\d+)?x\d+(?:\.\d+)?(?:mm|in))$/)?.[1] ??
+    device.media
+  );
+}
 function workerOnline(worker: Worker, now: number) {
   return (
     !!worker.printer_capable_at &&
@@ -215,7 +227,7 @@ export function Printers({ userEmail }: { userEmail: string }) {
                     <dt>Worker</dt>
                     <dd>{w?.name ?? "Unknown worker"}</dd>
                     <dt>Defaults</dt>
-                    <dd>Monochrome · Letter · One-sided</dd>
+                    <dd>Monochrome · {mediaLabel(p.device)} · One-sided</dd>
                     <dt>Status</dt>
                     <dd>
                       {p.device.supported ? "Ready to print" : "Setup required"}
@@ -314,9 +326,11 @@ export function Printers({ userEmail }: { userEmail: string }) {
                       onClick={() => {
                         if (
                           window.confirm(
-                            "Print one monochrome test page on " +
+                            "Print one monochrome test on " +
                               p.alias +
-                              "?",
+                              " (" +
+                              mediaLabel(p.device) +
+                              ") ?",
                           )
                         )
                           void action(
@@ -325,7 +339,9 @@ export function Printers({ userEmail }: { userEmail: string }) {
                           );
                       }}
                     >
-                      Print test page
+                      {p.device.media === "na_letter_8.5x11in"
+                        ? "Print test page"
+                        : "Print test label"}
                     </button>
                     <button
                       className="printer-button secondary"
@@ -406,7 +422,7 @@ export function Printers({ userEmail }: { userEmail: string }) {
                       {registered
                         ? "Registered"
                         : device.supported
-                          ? "Monochrome / Letter supported"
+                          ? "Monochrome / " + mediaLabel(device) + " supported"
                           : "Setup required"}
                     </p>
                     {!registered && !device.supported && (

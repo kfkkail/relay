@@ -15,6 +15,14 @@ import {
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  directResolution,
+  rasterGeometry,
+  LETTER,
+  isLabelPrinter,
+  loadedLabelMedia,
+  CONTINUOUS_LABEL_LENGTH_MM,
+} from "./printer-media.mjs";
 
 function requireValue(condition, message) {
   if (!condition) throw new Error(message);
@@ -73,11 +81,14 @@ const requested = [
   "printer-make-and-model",
   "printer-is-accepting-jobs",
   "media-ready",
+  "media-col-ready",
+  "media-col-supported",
   "media-supported",
   "document-format-supported",
   "print-color-mode-supported",
   "sides-supported",
   "copies-supported",
+  "urf-supported",
 ];
 
 function jobOptions(p, attrs) {
@@ -90,7 +101,20 @@ function jobOptions(p, attrs) {
     attrs["printer-is-accepting-jobs"] === "true",
     "Printer not accepting jobs",
   );
-  const format = p.ppd ? "image/urf" : "application/pdf";
+  const format = p.ppd || p.directDpi ? "image/urf" : "application/pdf";
+  if (p.directDpi)
+    requireValue(
+      directResolution(attrs) === p.directDpi &&
+        rasterGeometry(p.media, p.directDpi),
+      "Advertised raster resolution or media changed; recheck setup",
+    );
+  if (p.media !== LETTER)
+    requireValue(
+      isLabelPrinter(p.model) &&
+        p.directDpi &&
+        loadedLabelMedia(attrs) === p.media,
+      "Unsupported label print path",
+    );
   for (const [key, value] of [
     ["media-ready", p.media],
     ["document-format-supported", format],
@@ -105,13 +129,28 @@ function jobOptions(p, attrs) {
     /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
     "Cannot verify one copy",
   );
+  const mediaOption =
+    p.media === "roll_current_62x0mm"
+      ? `ATTR collection media-col {
+ MEMBER collection media-size {
+  MEMBER integer x-dimension 6200
+  MEMBER integer y-dimension ${CONTINUOUS_LABEL_LENGTH_MM * 100}
+ }
+ MEMBER keyword media-source main
+ MEMBER keyword media-type roll
+ MEMBER integer media-top-margin 303
+ MEMBER integer media-bottom-margin 303
+ MEMBER integer media-left-margin 154
+ MEMBER integer media-right-margin 154
+ }`
+      : "ATTR keyword media " + p.media;
   return `ATTR mimeMediaType document-format ${format}
  ATTR boolean ipp-attribute-fidelity true
  GROUP job-attributes-tag
  ATTR keyword print-color-mode monochrome
  ATTR integer copies 1
  ATTR keyword sides one-sided
- ATTR keyword media ${p.media}`;
+ ${mediaOption}`;
 }
 
 function workspaceFile(root, path) {
@@ -203,7 +242,7 @@ function validatePdf(pdf, env, run) {
 // Apple Raster has a 12-byte file header, 32-byte page headers, then
 // row-repeated PackBits data. Walk the encoded stream without expanding
 // pixels or loading the entire raster into memory.
-function validateRaster(fd, size, expectedPages) {
+export function validateRaster(fd, size, expectedPages, geometry) {
   let offset = 0;
   const cache = Buffer.alloc(64 * 1024);
   let cacheStart = -1;
@@ -250,6 +289,14 @@ function validateRaster(fd, size, expectedPages) {
     const width = h.readUInt32BE(12);
     const height = h.readUInt32BE(16);
     requireValue(width > 0 && height > 0, "Invalid URF dimensions");
+    if (geometry)
+      requireValue(
+        width === geometry.width &&
+          height === geometry.height &&
+          h.readUInt32BE(20) === geometry.dpi &&
+          h[2] === 1,
+        "Raster size, resolution or simplex mismatch",
+      );
     let rows = 0;
     while (rows < height) {
       rows += byte() + 1;
@@ -312,6 +359,56 @@ function render(root, dir, p, pdf, pages, env, bundle, run) {
   } finally {
     closeSync(fd);
   }
+}
+
+// No printer-supplied executable profile or PPD. A bounded, fixed local
+// Ghostscript device emits standard 8-bit sGray Apple Raster directly.
+export function renderDirect(dir, p, pdf, pages, env, run) {
+  const geometry = rasterGeometry(p.media, p.directDpi);
+  requireValue(
+    geometry && (p.media === LETTER || pages === 1),
+    "Labels require exactly one page",
+  );
+  requireValue(
+    geometry.width * geometry.height * pages <= 160_000_000,
+    "Raster exceeds native pixel limit",
+  );
+  const out = join(dir, "direct.urf");
+  run(
+    "gs",
+    [
+      "-dSAFER",
+      "-dBATCH",
+      "-dNOPAUSE",
+      "-dPDFSTOPONERROR",
+      "-dPDFSTOPONWARNING",
+      "-dFIXEDMEDIA",
+      "-dPDFFitPage",
+      "-sDEVICE=urf",
+      "-dcupsColorSpace=18",
+      "-dcupsBitsPerColor=8",
+      "-dDuplex=false",
+      "-r" + geometry.dpi,
+      "-g" + geometry.width + "x" + geometry.height,
+      "-sOutputFile=" + out,
+      "-f",
+      pdf,
+    ],
+    {
+      env: { ...env, TMPDIR: dir },
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 120000,
+    },
+  );
+  const fd = openSync(out, "r");
+  try {
+    const size = statSync(out).size;
+    requireValue(size <= 180_000_000, "Raster exceeds output limit");
+    validateRaster(fd, size, pages, geometry);
+  } finally {
+    closeSync(fd);
+  }
+  return out;
 }
 
 export function printCommand(
@@ -427,9 +524,11 @@ export function printCommand(
         "Document exceeds the native print page limit",
       );
     request("Validate-Job", options);
-    const file = p.ppd
-      ? render(root, dir, p, pdf, pages, env, bundle, run)
-      : pdf;
+    const file = p.directDpi
+      ? renderDirect(dir, p, pdf, pages, env, run)
+      : p.ppd
+        ? render(root, dir, p, pdf, pages, env, bundle, run)
+        : pdf;
     const details = {
       printer: p.alias,
       media: p.media,

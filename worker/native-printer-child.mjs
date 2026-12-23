@@ -14,7 +14,13 @@ import { deflateSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import { printCommand } from "./print.mjs";
 
-const media = "na_letter_8.5x11in";
+import {
+  LETTER as media,
+  isLabelPrinter,
+  loadedLabelMedia,
+  mediaDimensions,
+  directResolution,
+} from "./printer-media.mjs";
 const uuid = /^urn:uuid:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const includes = (attrs, key, value) =>
   attrs[key]?.split(/,\s*/).includes(value);
@@ -155,31 +161,45 @@ export function discoveredDevice(uri, attrs, root, config) {
     device.model.length > 255
   )
     return null;
-  const format = includes(attrs, "document-format-supported", "application/pdf")
-    ? "pdf"
-    : includes(attrs, "document-format-supported", "image/urf") &&
-        trustedPpd(root, config, device)
-      ? "urf"
-      : "unsupported";
+  const label = isLabelPrinter(device.model);
+  const loaded = label ? loadedLabelMedia(attrs) : media;
+  if (loaded) device.media = loaded;
+  const urf = includes(attrs, "document-format-supported", "image/urf");
+  const dpi = urf ? directResolution(attrs) : null;
+  const format =
+    !label && includes(attrs, "document-format-supported", "application/pdf")
+      ? "pdf"
+      : !label && urf && trustedPpd(root, config, device)
+        ? "urf"
+        : dpi
+          ? "urf-direct"
+          : "unsupported";
   const reason =
-    !includes(attrs, "document-format-supported", "application/pdf") &&
-    !includes(attrs, "document-format-supported", "image/urf")
-      ? "Printer does not advertise PDF or Apple Raster. Label media is not supported by Letter printing."
-      : attrs["media-supported"] && !includes(attrs, "media-supported", media)
-        ? "Printer does not support Letter paper. Label printing requires a separate workflow."
-        : !includes(attrs, "media-ready", media)
-          ? "Letter paper is not reported as loaded. Check the printer tray and paper settings."
-          : !includes(attrs, "print-color-mode-supported", "monochrome")
-            ? "Printer does not advertise monochrome mode."
-            : !includes(attrs, "sides-supported", "one-sided") ||
-                !/^1(-[1-9]\d*)?$/.test(attrs["copies-supported"])
-              ? "Printer does not advertise one-sided, single-copy printing."
-              : format === "unsupported"
-                ? "No matching local Letter/Gray PPD found. Set up the printer to check for an existing profile."
-                : null;
+    label && !loaded
+      ? "No unambiguous compatible loaded label or continuous roll was reported. Check the roll and run setup again."
+      : label && !dpi
+        ? "The label printer did not advertise compatible grayscale Apple Raster and resolution."
+        : !includes(attrs, "document-format-supported", "application/pdf") &&
+            !urf
+          ? "Printer does not advertise PDF or Apple Raster."
+          : !label &&
+              attrs["media-supported"] &&
+              !includes(attrs, "media-supported", media)
+            ? "Printer does not support Letter paper."
+            : !includes(attrs, "media-ready", device.media)
+              ? "The configured paper or label is not reported as loaded."
+              : !includes(attrs, "print-color-mode-supported", "monochrome")
+                ? "Printer does not advertise monochrome mode."
+                : !includes(attrs, "sides-supported", "one-sided") ||
+                    !/^1(-[1-9]\d*)?$/.test(attrs["copies-supported"])
+                  ? "Printer does not advertise one-sided, single-copy printing."
+                  : format === "unsupported"
+                    ? "No matching local PPD or supported direct grayscale raster format."
+                    : null;
   return {
     ...device,
     format,
+    ...(format === "urf-direct" ? { dpi } : {}),
     supported: !reason,
     ...(reason ? { reason } : {}),
   };
@@ -262,8 +282,19 @@ function stream(attrs, bytes) {
     Buffer.from("\nendstream"),
   ]);
 }
-export function imagePdf(pixels, width, height) {
-  const scale = Math.min(540 / width, 720 / height),
+function pageGeometry(keyword) {
+  const d = mediaDimensions(keyword);
+  if (!d) throw new Error("Invalid print media");
+  return keyword === media
+    ? { w: 612, h: 792, margin: 36 }
+    : { w: (d.widthMm * 72) / 25.4, h: (d.heightMm * 72) / 25.4, margin: 12 };
+}
+export function imagePdf(pixels, width, height, keyword = media) {
+  const page = pageGeometry(keyword);
+  const scale = Math.min(
+      (page.w - 2 * page.margin) / width,
+      (page.h - 2 * page.margin) / height,
+    ),
     w = width * scale,
     h = height * scale;
   const commands = Buffer.from(
@@ -272,15 +303,19 @@ export function imagePdf(pixels, width, height) {
       " 0 0 " +
       h.toFixed(3) +
       " " +
-      ((612 - w) / 2).toFixed(3) +
+      ((page.w - w) / 2).toFixed(3) +
       " " +
-      ((792 - h) / 2).toFixed(3) +
+      ((page.h - h) / 2).toFixed(3) +
       " cm /Im0 Do Q",
   );
   return pdfObjects([
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " +
+      page.w +
+      " " +
+      page.h +
+      "] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>",
     stream(
       "/Type /XObject /Subtype /Image /Width " +
         width +
@@ -292,19 +327,30 @@ export function imagePdf(pixels, width, height) {
     stream("", commands),
   ]);
 }
-export function testPdf() {
+export function testPdf(keyword = media) {
+  const page = pageGeometry(keyword);
   const text = Buffer.from(
-    "0 g BT /F1 22 Tf 54 730 Td (Relay printer test) Tj ET 1 w 54 700 m 558 700 l S",
+    keyword === media
+      ? "0 g BT /F1 22 Tf 54 730 Td (Relay printer test) Tj ET 1 w 54 700 m 558 700 l S"
+      : "0 g BT /F1 " +
+          Math.min(12, (page.w - 16) / 5) +
+          " Tf 8 " +
+          (page.h - 20) +
+          " Td (Relay test) Tj ET",
   );
   return pdfObjects([
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " +
+      page.w +
+      " " +
+      page.h +
+      "] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     stream("", text),
   ]);
 }
-export async function preparePdf(input, mime, output) {
+export async function preparePdf(input, mime, output, keyword = media) {
   if (mime === "application/pdf") {
     writeFileSync(output, readFileSync(input), { mode: 0o600 });
     return;
@@ -326,7 +372,7 @@ export async function preparePdf(input, mime, output) {
     .raw()
     .toBuffer({ resolveWithObject: true });
   if (info.channels !== 1) throw new Error("Cannot verify grayscale image");
-  writeFileSync(output, imagePdf(data, info.width, info.height), {
+  writeFileSync(output, imagePdf(data, info.width, info.height, keyword), {
     mode: 0o600,
   });
 }
@@ -348,33 +394,36 @@ export async function setupPrinter(
   let failedPreflight = false;
   for (const uri of endpoints) {
     try {
-      const found = discoveredDevice(
-        uri,
-        command(["inspect", uri], root, undefined, config),
-        root,
-        config,
-      );
+      const attrs = command(["inspect", uri], root, undefined, config);
+      const found = discoveredDevice(uri, attrs, root, config);
       if (!found || found.uuid !== device.uuid || found.model !== device.model)
         continue;
       if (!candidate || found.supported) candidate = found;
       if (!found.supported) continue;
-      const p = { ...found, alias: "selected" };
-      if (found.format === "urf") {
-        p.ppd = trustedPpd(root, config, found);
-        p.pageSize = "Letter";
-        if (!p.ppd) continue;
-      }
-      try {
-        writeFileSync(pdf, testPdf(), { mode: 0o600 });
-        const result = command(["check", "selected", pdf], root, undefined, {
-          bundle: config.bundle,
-          printers: [p],
-          maxPages: 1,
-        });
-        if (result.status !== "validated") throw new Error("Not validated");
-        return { ...found, supported: true };
-      } catch {
-        failedPreflight = true;
+      const variants = [found];
+      const dpi = directResolution(attrs);
+      if (found.format === "urf" && dpi)
+        variants.push({ ...found, format: "urf-direct", dpi });
+      for (const variant of variants) {
+        const p = { ...variant, alias: "selected" };
+        if (variant.format === "urf-direct") p.directDpi = variant.dpi;
+        if (variant.format === "urf") {
+          p.ppd = trustedPpd(root, config, variant);
+          p.pageSize = "Letter";
+          if (!p.ppd) continue;
+        }
+        try {
+          writeFileSync(pdf, testPdf(variant.media), { mode: 0o600 });
+          const result = command(["check", "selected", pdf], root, undefined, {
+            bundle: config.bundle,
+            printers: [p],
+            maxPages: 1,
+          });
+          if (result.status !== "validated") throw new Error("Not validated");
+          return { ...variant, supported: true };
+        } catch {
+          failedPreflight = true;
+        }
       }
     } catch {
       /* try the other transport, never send a physical page */
@@ -385,8 +434,9 @@ export async function setupPrinter(
       uri: device.uri,
       uuid: device.uuid,
       model: device.model,
-      media,
+      media: device.media,
       format: device.format,
+      ...(device.dpi ? { dpi: device.dpi } : {}),
       supported: false,
       reason:
         "Could not verify the saved printer identity. Check its connection and discover again.",
@@ -409,8 +459,10 @@ async function execute(root, request) {
   if (
     !device ||
     !uuid.test(device.uuid) ||
-    device.media !== media ||
-    !["pdf", "urf"].includes(device.format)
+    !mediaDimensions(device.media) ||
+    (device.media !== media &&
+      (!isLabelPrinter(device.model) || device.format !== "urf-direct")) ||
+    !["pdf", "urf", "urf-direct"].includes(device.format)
   )
     throw new Error("Invalid verified printer");
   const uri = await localEndpoint(device.uri);
@@ -421,18 +473,24 @@ async function execute(root, request) {
     uri,
     uuid: device.uuid,
     model: device.model,
-    media,
+    media: device.media,
   };
+  if (device.format === "urf-direct") p.directDpi = device.dpi;
   if (device.format === "urf") {
     p.ppd = trustedPpd(root, config, device);
     p.pageSize = "Letter";
     if (!p.ppd) throw new Error("Trusted grayscale Letter PPD required");
   }
-  const selected = { bundle: config.bundle, printers: [p], maxPages: 100 };
+  const selected = {
+    bundle: config.bundle,
+    printers: [p],
+    maxPages: device.media === media ? 100 : 1,
+  };
   if (request.action === "prepare") {
     if (request.kind === "test")
-      writeFileSync(request.pdf, testPdf(), { mode: 0o600 });
-    else await preparePdf(request.input, request.mime, request.pdf);
+      writeFileSync(request.pdf, testPdf(device.media), { mode: 0o600 });
+    else
+      await preparePdf(request.input, request.mime, request.pdf, device.media);
     return printCommand(
       ["check", "selected", request.pdf],
       root,

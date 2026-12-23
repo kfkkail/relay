@@ -1,7 +1,7 @@
 // Only recognized paper keywords with bounded physical dimensions are usable.
-// Continuous rolls use an explicit, conservative initial 50 mm cut length.
+// Use the shortest cut advertised for the Brother 62 mm continuous roll.
 // The printer must advertise that length in the loaded media-size range.
-export const CONTINUOUS_LABEL_LENGTH_MM = 50;
+export const CONTINUOUS_LABEL_LENGTH_MM = 12.7;
 export const PHOTO = "na_5x7_5x7in";
 export const LETTER = "na_letter_8.5x11in";
 export const isLabelPrinter = (model) =>

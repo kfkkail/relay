@@ -32,7 +32,8 @@ const attrs = {
   "urf-supported": "W8,RS300",
 };
 it("detects a 62 mm continuous roll, not the default label", () => {
-  expect(mediaDimensions(roll)).toEqual({ widthMm: 62, heightMm: 50 });
+  expect(mediaDimensions(roll)).toEqual({ widthMm: 62, heightMm: 12.7 });
+  expect(rasterGeometry(roll, 300)?.height).toBe(150);
   expect(
     loadedLabelMedia({
       ...attrs,
@@ -43,7 +44,7 @@ it("detects a 62 mm continuous roll, not the default label", () => {
     loadedLabelMedia({
       ...attrs,
       "media-col-ready":
-        "{media-size={x-dimension=6200 y-dimension=1270-4000}}",
+        "{media-size={x-dimension=6200 y-dimension=1271-100000}}",
     }),
   ).toBeNull();
   expect(loadedLabelMedia({ ...attrs, "media-col-ready": "" })).toBeNull();
@@ -101,7 +102,7 @@ try {
   );
 } catch {}
 it.skipIf(!gsAvailable)(
-  "renders actual Ghostscript grayscale Letter and 62x50 mm label rasters",
+  "renders actual Ghostscript grayscale Letter and 62x12.7 mm label rasters",
   () => {
     const root = mkdtempSync(join(tmpdir(), "relay-label-gs-"));
     try {
@@ -164,7 +165,7 @@ it.skipIf(!gsAvailable)(
           );
         expect(script).toContain("OPERATION Validate-Job");
         expect(script).toContain("MEMBER integer x-dimension 6200");
-        expect(script).toContain("MEMBER integer y-dimension 5000");
+        expect(script).toContain("MEMBER integer y-dimension 1270");
         expect(script).toContain("MEMBER keyword media-source main");
         expect(script).toContain("MEMBER integer media-top-margin 303");
         return result;

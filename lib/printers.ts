@@ -1,0 +1,185 @@
+import { z } from "zod";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { ApiError } from "@/lib/api-error";
+
+export const printerId = z.uuid();
+const alias = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/);
+export const deviceSchema = z
+  .object({
+    uri: z
+      .string()
+      .max(1024)
+      .regex(/^ipps?:\/\/[^\s@?#$]+$/),
+    uuid: z.string().regex(/^urn:uuid:[a-f0-9-]{36}$/i),
+    model: z.string().min(1).max(255),
+    media: z.literal("na_letter_8.5x11in"),
+    supported: z.boolean(),
+    format: z.enum(["pdf", "urf", "unsupported"]),
+  })
+  .strict();
+export const printerAction = z.discriminatedUnion("action", [
+  z
+    .object({
+      action: z.literal("discover"),
+      request_id: printerId,
+      worker_id: printerId,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("register"),
+      discovery_id: printerId,
+      candidate: z.number().int().min(0).max(31),
+      alias,
+    })
+    .strict(),
+  z
+    .object({ action: z.literal("rename"), printer_id: printerId, alias })
+    .strict(),
+  z.object({ action: z.literal("remove"), printer_id: printerId }).strict(),
+  z
+    .object({
+      action: z.literal("test"),
+      request_id: printerId,
+      printer_id: printerId,
+    })
+    .strict(),
+]);
+const selectJob =
+  "id,worker_id,kind,printer_id,status,result,created_at,started_at,finished_at";
+const selectPublicPrinter = "id,worker_id,alias,device,updated_at";
+
+export async function getPrinterDashboard(owner: string) {
+  const db = createAdminClient();
+  const [printers, workers, jobs] = await Promise.all([
+    db
+      .from("printers")
+      .select(selectPublicPrinter)
+      .eq("user_id", owner)
+      .eq("enabled", true)
+      .order("alias"),
+    db
+      .from("workers")
+      .select("id,name,last_seen_at,printer_capable_at")
+      .eq("user_id", owner)
+      .is("revoked_at", null)
+      .order("name"),
+    db
+      .from("printer_jobs")
+      .select(selectJob)
+      .eq("user_id", owner)
+      .order("created_at", { ascending: false })
+      .limit(30),
+  ]);
+  if (printers.error || workers.error || jobs.error)
+    throw new ApiError("Printer settings unavailable.", 503);
+  return {
+    printers: printers.data,
+    workers: workers.data,
+    jobs: jobs.data,
+    server_time: Date.now(),
+  };
+}
+
+export async function getPrintStatus(owner: string, id: string) {
+  const { data, error } = await createAdminClient()
+    .from("printer_jobs")
+    .select(selectJob)
+    .eq("id", id)
+    .eq("user_id", owner)
+    .maybeSingle();
+  if (error) throw new ApiError("Printer status unavailable.", 503);
+  if (!data) throw new ApiError("Print job not found.", 404);
+  return data;
+}
+
+export async function queuePrinter(
+  owner: string,
+  input: {
+    id: string;
+    kind: "discover" | "test" | "print";
+    worker?: string;
+    printer?: string;
+    file?: string;
+  },
+) {
+  const { data, error } = await createAdminClient().rpc("queue_printer_job", {
+    p_owner: owner,
+    p_id: input.id,
+    p_worker: input.worker ?? null,
+    p_kind: input.kind,
+    p_printer: input.printer ?? null,
+    p_file: input.file ?? null,
+  });
+  if (error?.message === "Request ID already used")
+    throw new ApiError("Request ID already used.", 409);
+  if (
+    error?.message === "Invalid printer request" ||
+    error?.message === "Invalid print attachment"
+  )
+    throw new ApiError(error.message, 400);
+  if (error || data !== input.id.toLowerCase())
+    throw new ApiError(
+      "Submission outcome unknown. Retry using the same request ID.",
+      503,
+    );
+  return { job_id: data, submitted: true };
+}
+
+export async function updatePrinter(
+  owner: string,
+  input: z.infer<typeof printerAction>,
+) {
+  const db = createAdminClient();
+  switch (input.action) {
+    case "discover":
+      return queuePrinter(owner, {
+        id: input.request_id,
+        kind: "discover",
+        worker: input.worker_id,
+      });
+    case "test":
+      return queuePrinter(owner, {
+        id: input.request_id,
+        kind: "test",
+        printer: input.printer_id,
+      });
+    case "register": {
+      const { data, error } = await db.rpc("register_discovered_printer", {
+        p_owner: owner,
+        p_discovery: input.discovery_id,
+        p_candidate: input.candidate,
+        p_alias: input.alias,
+      });
+      if (error?.code === "23505")
+        throw new ApiError("Printer alias or device already registered.", 409);
+      if (error?.message === "Invalid discovery selection")
+        throw new ApiError(
+          "Discovery has expired or printer is unsupported. Discover again.",
+          400,
+        );
+      if (error) throw new ApiError("Could not register printer.", 503);
+      return { id: data };
+    }
+    default: {
+      const values =
+        input.action === "rename" ? { alias: input.alias } : { enabled: false };
+      const { data, error } = await db
+        .from("printers")
+        .update({ ...values, updated_at: new Date().toISOString() })
+        .eq("user_id", owner)
+        .eq("id", input.printer_id)
+        .eq("enabled", true)
+        .select("id")
+        .maybeSingle();
+      if (error?.code === "23505")
+        throw new ApiError("Printer alias already exists.", 409);
+      if (error) throw new ApiError("Could not update printer.", 503);
+      if (!data) throw new ApiError("Printer not found.", 404);
+      return data;
+    }
+  }
+}

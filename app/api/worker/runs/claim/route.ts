@@ -10,6 +10,24 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}));
     if (
       Array.isArray(body.capabilities) &&
+      body.capabilities.includes("native_printers")
+    ) {
+      const { data: printerJob, error: printerError } = await supabase.rpc(
+        "claim_printer_job",
+        { p_worker: worker.id },
+      );
+      if (printerError) throw printerError;
+      if (printerJob)
+        return NextResponse.json(
+          {
+            run: { id: printerJob.id, attempt: 1, job_kind: "native_printer" },
+            printerJob,
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+    }
+    if (
+      Array.isArray(body.capabilities) &&
       body.capabilities.includes("vehicle_search")
     ) {
       const { data: vehicleJob, error: vehicleError } = await supabase.rpc(

@@ -413,3 +413,12 @@ An accepted job ID confirms submission only. Check printer job history for
 completion. If the command times out, loses its receipt or otherwise fails
 during submission, **do not retry**. Check the device before considering
 another separately authorized job.
+
+### Managed printer aliases
+
+The signed-in Relay **Settings → Printers** page registers a verified printer
+to a particular worker and submits deterministic print jobs without Codex.
+See [native printer management](../docs/native-printers.md) for prerequisites,
+owner-scoped alias registration, Site bridge operations and recovery rules.
+The local file instructions above remain supported for manual printing and
+pre-provisioned trusted driver profiles.

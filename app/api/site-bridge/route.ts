@@ -1,3 +1,9 @@
+import {
+  getPrinterDashboard,
+  getPrintStatus,
+  queuePrinter,
+} from "@/lib/printers";
+import { ApiError } from "@/lib/api-error";
 import { headers, uuid, siteOwner } from "@/lib/site-auth";
 import { deliverableConflict, parseDeliverable } from "@/lib/deliverables";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -23,6 +29,69 @@ export async function POST(request: Request) {
   const args = body as Record<string, unknown>;
   const exactKeys = (keys: string[]) =>
     Object.keys(args).every((key) => keys.includes(key));
+  if (
+    ["get_printers", "print_document", "get_print_status"].includes(
+      body.tool as string,
+    )
+  ) {
+    try {
+      if (body.tool === "get_printers" && exactKeys(["tool"])) {
+        const dashboard = await getPrinterDashboard(owner);
+        return Response.json(
+          {
+            data: dashboard.printers.map((p) => ({
+              id: p.id,
+              alias: p.alias,
+              model: p.device.model,
+              worker_id: p.worker_id,
+              mode: "monochrome",
+              media: "Letter",
+            })),
+          },
+          { headers },
+        );
+      }
+      if (
+        body.tool === "get_print_status" &&
+        exactKeys(["tool", "job_id"]) &&
+        typeof args.job_id === "string" &&
+        uuid.test(args.job_id)
+      )
+        return Response.json(
+          { data: [await getPrintStatus(owner, args.job_id)] },
+          { headers },
+        );
+      if (
+        body.tool === "print_document" &&
+        exactKeys(["tool", "request_id", "printer_id", "attachment_id"]) &&
+        typeof args.request_id === "string" &&
+        uuid.test(args.request_id) &&
+        typeof args.printer_id === "string" &&
+        uuid.test(args.printer_id) &&
+        typeof args.attachment_id === "string" &&
+        uuid.test(args.attachment_id)
+      )
+        return Response.json(
+          {
+            data: [
+              await queuePrinter(owner, {
+                id: args.request_id,
+                kind: "print",
+                printer: args.printer_id,
+                file: args.attachment_id,
+              }),
+            ],
+          },
+          { headers },
+        );
+      return invalid();
+    } catch (error) {
+      return new Response(null, {
+        status: error instanceof ApiError ? error.status : 503,
+        headers,
+      });
+    }
+  }
   if (body.tool === "submit_task") {
     const ids = args.attachment_ids === undefined ? [] : args.attachment_ids;
     if (

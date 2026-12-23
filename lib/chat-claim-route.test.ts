@@ -93,3 +93,24 @@ it("falls back to chat-capable agent claim when no vehicle job is queued", async
     p_include_chat: true,
   });
 });
+
+it("returns native print jobs without an agent task to capable workers only", async () => {
+  mocks.rpc.mockResolvedValueOnce({
+    data: { id: "printer-job", kind: "print" },
+    error: null,
+  });
+  const response = await POST(
+    new Request("https://relay.example/api/worker/runs/claim", {
+      method: "POST",
+      body: JSON.stringify({ capabilities: ["native_printers"] }),
+    }),
+  );
+  expect(response.status).toBe(200);
+  expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith("claim_printer_job", {
+    p_worker: "worker",
+  });
+  expect(await response.json()).toEqual({
+    run: { id: "printer-job", attempt: 1, job_kind: "native_printer" },
+    printerJob: { id: "printer-job", kind: "print" },
+  });
+});

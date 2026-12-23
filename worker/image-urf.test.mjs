@@ -58,3 +58,28 @@ it("centers a grayscale Letter image with white margins and rejects mismatched i
   await expect(imageUrf(png, "image/jpeg", 300)).rejects.toThrow();
   await expect(imageUrf(png, "image/png", 900)).rejects.toThrow();
 });
+
+it("preserves solid bilevel pixels, geometry and top-to-bottom ink order", async () => {
+  const { bilevelPage } = await import("./bilevel.mjs");
+  const src = Buffer.alloc(17 * 17, 255);
+  for (let i = 0; i < 8; i++) src.fill(0, 17 * i, 17 * i + 8);
+  const png = await sharp(src, { raw: { width: 17, height: 17, channels: 1 } })
+    .png({ palette: true, colours: 2, dither: 0 })
+    .toBuffer();
+  const page = bilevelPage(png, { width: 2550, height: 3300, dpi: 300 });
+  expect(page).not.toBeNull();
+  expect(page[600 * 2550 + 149]).toBe(255);
+  expect(page[600 * 2550 + 150]).toBe(0);
+  expect(page[600 * 2550 + 2000]).toBe(255);
+  expect(page[2900 * 2550 + 150]).toBe(255);
+  const urf = await imageUrf(png, "image/png", 300);
+  expect(decode(urf).equals(page)).toBe(true);
+  expect(
+    bilevelPage(png.subarray(0, -1), { width: 2550, height: 3300, dpi: 300 }),
+  ).toBeNull();
+  const corrupt = Buffer.from(png);
+  corrupt[corrupt.length - 1] ^= 1;
+  expect(() =>
+    bilevelPage(corrupt, { width: 2550, height: 3300, dpi: 300 }),
+  ).toThrow(/Corrupt/);
+});

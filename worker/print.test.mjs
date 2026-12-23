@@ -374,3 +374,56 @@ it.each(["changed-stock", "changed-identity", "ready"])(
     ]);
   },
 );
+
+it.each(["ready", "wrong printer", "empty", "denied"])(
+  "validates registered Letter early and checks live stock before sending (%s)",
+  async (scenario) => {
+    const p = { ...printer, directDpi: 300 };
+    const info =
+      attributes.replace("application/pdf", "image/urf") +
+      "\n urf-supported (keyword) = W8,RS300";
+    const { encodeGray } = await import("./image-urf.mjs");
+    const operations = [];
+    const run = (_, args) => {
+      const op = readFileSync(args.at(-1), "utf8").match(/OPERATION (\S+)/)[1];
+      operations.push(op);
+      if (op === "Get-Printer-Attributes")
+        return scenario === "wrong printer"
+          ? info.replace(p.uuid, "other")
+          : scenario === "empty"
+            ? info.replace(p.media, "empty")
+            : info;
+      return ok + " job-id (integer) = 42";
+    };
+    const config = { printers: [p], registeredLetter: true };
+    const validatedOptions = printCommand(
+      ["validate-letter", "desk"],
+      root,
+      run,
+      config,
+    );
+    expect(operations).toEqual(["Validate-Job"]);
+    const pending = printCommand(["--print", "desk", "unused"], root, run, {
+      ...config,
+      validatedOptions,
+      validationMs: 5,
+      authorize: async () => scenario !== "denied",
+      imageRaster: encodeGray(Buffer.alloc(2550 * 3300, 255), {
+        width: 2550,
+        height: 3300,
+        dpi: 300,
+      }),
+    });
+    if (scenario === "ready")
+      await expect(pending).resolves.toMatchObject({
+        jobId: "42",
+        timings: { validate_job_ms: 5 },
+      });
+    else await expect(pending).rejects.toThrow();
+    expect(operations).toEqual([
+      "Validate-Job",
+      ...(scenario === "denied" ? [] : ["Get-Printer-Attributes"]),
+      ...(scenario === "ready" ? ["Print-Job"] : []),
+    ]);
+  },
+);

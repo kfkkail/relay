@@ -84,6 +84,16 @@ while (!stopping) {
             chat: true,
           }),
         }),
+      claimPriority: printerCapabilities().length
+        ? () =>
+            relayRequest("/api/worker/runs/claim", {
+              method: "POST",
+              body: JSON.stringify({
+                capabilities: ["native_printers"],
+                native_only: true,
+              }),
+            })
+        : undefined,
       run: processClaimedRun,
       onSettled: wake.notify,
     });

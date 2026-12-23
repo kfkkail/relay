@@ -289,3 +289,33 @@ it("rejects an overflowing pixel run or row repeat", () => {
     expect(scripts).toHaveLength(2);
   }
 });
+
+it.each(["ok", "changed", "denied"])(
+  "gates one validated document and refreshes identity (%s)",
+  async (scenario) => {
+    const { run, scripts } = mock({ receipt: attributes });
+    const authorize = vi.fn(async () => scenario !== "denied");
+    const pending = printCommand(
+      ["--print", "desk", "doc.pdf"],
+      root,
+      (cmd, args, opts) => {
+        if (cmd === "ipptool" && scripts.length === 2 && scenario === "changed")
+          return attributes.replace(printer.uuid, "wrong");
+        if (cmd === "ipptool" && scripts.length === 3) {
+          scripts.push(readFileSync(args.at(-1), "utf8"));
+          return ok + " job-id (integer) = 42";
+        }
+        return run(cmd, args, opts);
+      },
+      { printers: [printer], authorize },
+    );
+    if (scenario === "ok")
+      await expect(pending).resolves.toMatchObject({ status: "accepted" });
+    else await expect(pending).rejects.toThrow();
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls.filter(([cmd]) => cmd === "gs")).toHaveLength(1);
+    expect(
+      scripts.filter((s) => s.includes("OPERATION Print-Job")),
+    ).toHaveLength(scenario === "ok" ? 1 : 0);
+  },
+);

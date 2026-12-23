@@ -1,5 +1,7 @@
 # Private ChatGPT Site bridge
 
+For direct monochrome printing, use [print_document](fast-print.md).
+
 The endpoint `POST /api/site-bridge` is disabled until both server-only Vercel environment variables are set:
 
 - `RELAY_SITE_BRIDGE_OWNER_ID`: the Relay account's Supabase Auth user UUID.

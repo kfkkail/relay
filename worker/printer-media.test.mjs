@@ -320,3 +320,12 @@ it.skipIf(!gsAvailable)(
     }
   },
 );
+
+it("honors only explicitly advertised grayscale resolution overrides", () => {
+  const attrs = { "urf-supported": "W8,RS300-600" };
+  expect(directResolution(attrs, LETTER, 600)).toBe(600);
+  expect(directResolution(attrs, LETTER, 360)).toBeNull();
+  expect(
+    directResolution({ "urf-supported": "SRGB24,RS600" }, LETTER, 600),
+  ).toBeNull();
+});

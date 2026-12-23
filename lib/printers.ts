@@ -7,6 +7,64 @@ const alias = z
   .string()
   .trim()
   .regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/);
+export const aliasPrint = z.strictObject({
+  printer_alias: alias,
+  mode: z.literal("monochrome"),
+  copies: z.literal(1).optional(),
+  sides: z.literal("one-sided").optional(),
+  media: z
+    .string()
+    .regex(/^[a-z0-9._-]{1,100}$/)
+    .optional(),
+  dpi: z
+    .union([
+      z.literal(200),
+      z.literal(203),
+      z.literal(300),
+      z.literal(360),
+      z.literal(600),
+    ])
+    .optional(),
+  line_art: z.boolean().optional(),
+});
+
+export const stagedPrint = aliasPrint.extend({
+  tool: z.literal("print_document"),
+  request_id: printerId,
+  attachment_id: printerId,
+});
+
+export async function queueAliasPrint(
+  owner: string,
+  id: string,
+  file: string,
+  input: z.infer<typeof aliasPrint>,
+  inline = false,
+) {
+  const start = performance.now();
+  const { data, error } = await createAdminClient().rpc("queue_alias_print", {
+    p_owner: owner,
+    p_id: id,
+    p_file: file,
+    p_alias: input.printer_alias,
+    p_inline: inline,
+    p_settings: {
+      media: input.media,
+      dpi: input.dpi,
+      line_art: input.line_art ?? false,
+    },
+  });
+  console.info(
+    JSON.stringify({
+      event: "print_queue",
+      id,
+      alias_queue_ms: Math.round(performance.now() - start),
+      ok: !error,
+    }),
+  );
+  return printerReceipt(id, data, error);
+}
+
 export const deviceSchema = z
   .object({
     uri: z
@@ -161,6 +219,13 @@ export async function queuePrinter(
     p_printer: input.printer ?? null,
     p_file: input.file ?? null,
   });
+  return printerReceipt(input.id, data, error);
+}
+function printerReceipt(
+  id: string,
+  data: unknown,
+  error: { message: string } | null,
+) {
   if (error?.message === "Request ID already used")
     throw new ApiError("Request ID already used.", 409);
   if (
@@ -173,7 +238,7 @@ export async function queuePrinter(
       "Printer setup required. Open Settings → Printers.",
       409,
     );
-  if (error || data !== input.id.toLowerCase())
+  if (error || data !== id.toLowerCase())
     throw new ApiError(
       "Submission outcome unknown. Retry using the same request ID.",
       503,

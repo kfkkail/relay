@@ -47,14 +47,18 @@ export function loadedLabelMedia(attrs) {
   // If the printer reports multiple sizes, do not choose a roll arbitrarily.
   return ready.length === 1 ? ready[0] : null;
 }
-export function directResolution(attrs, media = LETTER) {
+export function directResolution(attrs, media = LETTER, requested) {
   const caps = (attrs["urf-supported"] ?? "").split(/,\s*/);
   if (!caps.includes(media === PHOTO ? "SRGB24" : "W8")) return null;
   const advertised = caps
     .filter((s) => /^RS\d+(?:-\d+)*$/.test(s))
     .flatMap((s) => s.slice(2).split("-").map(Number));
   return (
-    [300, 360, 203, 200, 600].find((dpi) => advertised.includes(dpi)) ?? null
+    [300, 360, 203, 200, 600].find(
+      (dpi) =>
+        (requested === undefined || dpi === requested) &&
+        advertised.includes(dpi),
+    ) ?? null
   );
 }
 export function rasterGeometry(media, dpi) {

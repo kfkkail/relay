@@ -69,3 +69,39 @@ describe("nextIdlePollInterval", () => {
     expect(nextIdlePollInterval(60_000, options)).toBe(60_000);
   });
 });
+
+it("allows one dedicated priority print slot when agent concurrency is saturated", async () => {
+  const activeRuns = new Set([Promise.resolve(), Promise.resolve()]);
+  const claim = vi.fn();
+  const claimPriority = vi.fn(async () => ({ id: "print" }));
+  let release;
+  const run = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  expect(
+    await fillAvailableSlots({
+      activeRuns,
+      claim,
+      claimPriority,
+      run,
+      maxConcurrency: 2,
+    }),
+  ).toBe(1);
+  expect(claim).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledWith({ id: "print" });
+  expect(activeRuns.size).toBe(3);
+  expect(
+    await fillAvailableSlots({
+      activeRuns,
+      claim,
+      claimPriority,
+      run,
+      maxConcurrency: 2,
+    }),
+  ).toBe(0);
+  expect(claimPriority).toHaveBeenCalledTimes(1);
+  release();
+});

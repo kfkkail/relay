@@ -52,8 +52,8 @@ import {
   nextLocalDateTimeMinute,
   utcToLocalDateTime,
 } from "@/lib/date-time";
-import type { OwnerAction, Task, TaskStatus, Worker } from "@/lib/types";
-import type { MyWorkFilter } from "@/lib/routing";
+import type { OwnerAction, Task, Worker } from "@/lib/types";
+import type { MyWorkFilter, TaskFilter } from "@/lib/routing";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
 import {
   defaultDeliverable,
@@ -62,7 +62,13 @@ import {
   type Deliverable,
 } from "@/lib/deliverables";
 
-const filters: TaskStatus[] = ["ready", "working", "waiting", "done"];
+import {
+  matchesTaskFilter,
+  taskFilterLabel,
+  watchTaskRefresh,
+} from "@/lib/task-refresh";
+
+const filters: TaskFilter[] = ["active", "ready", "working", "waiting", "done"];
 
 type Draft = {
   title: string;
@@ -119,7 +125,7 @@ export function Dashboard({
   initialOwnerActions: OwnerAction[];
   userEmail: string;
   initialArea: "tasks" | "my-work";
-  initialTaskFilter: TaskStatus;
+  initialTaskFilter: TaskFilter;
   initialMyWorkFilter: MyWorkFilter;
   initialTaskId: string | null;
   initialActionId: string | null;
@@ -214,10 +220,7 @@ export function Dashboard({
   const selectedStatus = selected?.status ?? initialTaskFilter;
   const filter = selectedStatus === "inbox" ? "ready" : selectedStatus;
   const visibleTasks = useMemo(
-    () =>
-      tasks.filter(
-        (task) => (task.status === "inbox" ? "ready" : task.status) === filter,
-      ),
+    () => tasks.filter((task) => matchesTaskFilter(task.status, filter)),
     [filter, tasks],
   );
   const selectedOwnerAction =
@@ -230,14 +233,16 @@ export function Dashboard({
           ),
       )
     : [];
-  const hasLiveRun = tasks.some(
-    (task) => task.status === "ready" || task.status === "working",
-  );
-
-  const refreshTasks = useCallback(async () => {
+  const refreshSequence = useRef(0);
+  const refreshTasks = useCallback(async (signal?: AbortSignal) => {
+    const sequence = ++refreshSequence.current;
     try {
-      const body = await requestJson("/api/tasks");
-      setTasks(body.tasks);
+      const body = await requestJson("/api/tasks", {
+        cache: "no-store",
+        signal,
+      });
+      if (!signal?.aborted && sequence === refreshSequence.current)
+        setTasks(body.tasks);
     } catch {
       // Keep the last good local view during a temporary network failure.
     }
@@ -307,10 +312,9 @@ export function Dashboard({
   }
 
   useEffect(() => {
-    if (!hasLiveRun) return;
-    const timer = window.setInterval(() => void refreshTasks(), 4000);
-    return () => window.clearInterval(timer);
-  }, [hasLiveRun, refreshTasks]);
+    if (busy) return;
+    return watchTaskRefresh(refreshTasks);
+  }, [initialArea, busy, refreshTasks]);
 
   async function runAction(action: () => Promise<void>) {
     setBusy(true);
@@ -494,6 +498,20 @@ export function Dashboard({
     });
   }
 
+  async function dismissTask(task: Task) {
+    if (
+      !window.confirm(
+        `Dismiss “${task.title}”? Any queued run will be cancelled. The task and its history will stay in Done. This cannot be undone.`,
+      )
+    )
+      return;
+    await runAction(async () => {
+      await requestJson(`/api/tasks/${task.id}/dismiss`, { method: "POST" });
+      await refreshTasks();
+      closeDetail(`/tasks?status=${filter}`);
+    });
+  }
+
   function startFollowUp(task: Task) {
     setDraft({
       title: `Follow up: ${task.title}`,
@@ -649,19 +667,17 @@ export function Dashboard({
                   onClick={() =>
                     navigate(
                       `/tasks?status=${item}`,
-                      `Loading ${statusLabel(item)} tasks`,
+                      `Loading ${taskFilterLabel(item)} tasks`,
                       "filter",
                       "replace",
                     )
                   }
                 >
-                  {statusLabel(item)}
+                  {taskFilterLabel(item)}
                   <span>
                     {
-                      tasks.filter(
-                        (task) =>
-                          (task.status === "inbox" ? "ready" : task.status) ===
-                          item,
+                      tasks.filter((task) =>
+                        matchesTaskFilter(task.status, item),
                       ).length
                     }
                   </span>
@@ -681,7 +697,7 @@ export function Dashboard({
                     onClick={() => openTask(task.id)}
                   >
                     <div className="task-card-top">
-                      <StatusPill status={task.status} />
+                      <StatusPill task={task} />
                       <span>{relativeDate(task.updated_at)}</span>
                     </div>
                     <h2>{task.title}</h2>
@@ -692,6 +708,17 @@ export function Dashboard({
                           ? `${task.runs.length} ${task.runs.length === 1 ? "run" : "runs"}`
                           : "Not run yet"}
                       </span>
+                      {Boolean(
+                        task.task_attachments.length +
+                          (task.site_attachment_metadata?.length ?? 0),
+                      ) && (
+                        <span>
+                          <Paperclip size={13} />{" "}
+                          {task.task_attachments.length +
+                            (task.site_attachment_metadata?.length ?? 0)}{" "}
+                          attached
+                        </span>
+                      )}
                       {visiblePending?.destination === `/tasks/${task.id}` ? (
                         <LoaderCircle
                           className="navigation-spinner"
@@ -745,6 +772,7 @@ export function Dashboard({
                 onQueue={() => queueTask(selected.id)}
                 onFeedback={(feedback) => sendFeedback(selected.id, feedback)}
                 onAccept={() => acceptTask(selected.id)}
+                onDismiss={() => dismissTask(selected)}
                 onFollowUp={() => startFollowUp(selected)}
                 onEdit={() => startEditing(selected)}
                 ownerActions={ownerActions}
@@ -1650,6 +1678,7 @@ function TaskDetail({
   onQueue,
   onFeedback,
   onAccept,
+  onDismiss,
   onFollowUp,
   onEdit,
   ownerActions,
@@ -1665,6 +1694,7 @@ function TaskDetail({
   onQueue: () => void;
   onFeedback: (feedback: string) => void;
   onAccept: () => void;
+  onDismiss: () => void;
   onFollowUp: () => void;
   onEdit: () => void;
   ownerActions: OwnerAction[];
@@ -1700,11 +1730,11 @@ function TaskDetail({
           <ArrowLeft size={18} />
           Tasks
         </button>
-        <StatusPill status={task.status} />
+        <StatusPill task={task} />
       </div>
       <div className="detail-heading">
         <div>
-          <StatusPill status={task.status} />
+          <StatusPill task={task} />
           <h1>{task.title}</h1>
           <p>
             Updated {formatDate(task.updated_at)}
@@ -1714,17 +1744,32 @@ function TaskDetail({
             {deliverables[task.deliverable].label}
           </span>
         </div>
-        {(task.status === "inbox" ||
-          (task.status === "waiting" && !latest)) && (
-          <button
-            className="primary-button compact"
-            disabled={busy}
-            onClick={onQueue}
-          >
-            <Send size={17} />
-            Queue run
-          </button>
-        )}
+        {task.status !== "done" &&
+          task.status !== "working" &&
+          active?.status !== "working" && (
+            <div className="handoff-actions">
+              {!active &&
+                (task.status === "inbox" ||
+                  (task.status === "waiting" && !latest)) && (
+                  <button
+                    className="primary-button compact"
+                    disabled={busy}
+                    onClick={onQueue}
+                  >
+                    <Send size={17} />
+                    Queue run
+                  </button>
+                )}
+              <button
+                className="secondary-button compact"
+                disabled={busy}
+                onClick={onDismiss}
+              >
+                <X size={17} />
+                Dismiss
+              </button>
+            </div>
+          )}
       </div>
 
       <details className="document-section" key={task.id}>
@@ -1748,6 +1793,18 @@ function TaskDetail({
         </div>
       </details>
 
+      {!!task.site_attachment_metadata?.length && (
+        <section className="attachment-section">
+          <div className="section-label">Bridge attachments</div>
+          {task.site_attachment_metadata.map((attachment, index) => (
+            <p key={index}>
+              <Paperclip size={16} /> {attachment.file_name} ·{" "}
+              {formatBytes(attachment.byte_size)}
+            </p>
+          ))}
+          <p>Attachment metadata only; source files may expire.</p>
+        </section>
+      )}
       {task.task_attachments.map((attachment) => (
         <section className="attachment-section" key={attachment.id}>
           <div className="section-label">
@@ -1860,7 +1917,7 @@ function TaskDetail({
         </section>
       )}
 
-      {failed && !active && !latest && (
+      {failed && !active && !latest && task.status !== "done" && (
         <section className="error-card">
           <p className="eyebrow">Attempt {failed.attempt} failed</p>
           <h2>The worker could not finish this run.</h2>
@@ -1970,6 +2027,38 @@ function TaskDetail({
         </section>
       )}
 
+      {task.status === "done" &&
+        !task.accepted_run_id &&
+        task.accepted_result === null && (
+          <section className="result-section">
+            <p>Dismissed without accepting a result.</p>
+            {latest && (
+              <details>
+                <summary>Previous result · attempt {latest.attempt}</summary>
+                <div className="markdown result-markdown">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    components={documentLinkComponents(
+                      task.id,
+                      latest.result_documents ?? [],
+                    )}
+                  >
+                    {latest.result_markdown}
+                  </ReactMarkdown>
+                </div>
+                <ResultDocuments
+                  taskId={task.id}
+                  documents={latest.result_documents ?? []}
+                />
+              </details>
+            )}
+            {failed && (
+              <p>
+                Attempt {failed.attempt} failed. {failed.error}
+              </p>
+            )}
+          </section>
+        )}
       {task.status === "done" && task.accepted_result && (
         <section className="result-section accepted">
           <div className="accepted-heading">
@@ -2005,7 +2094,20 @@ function TaskDetail({
   );
 }
 
-function StatusPill({ status }: { status: TaskStatus }) {
+function StatusPill({ task }: { task: Task }) {
+  const { status } = task;
+  if (
+    status === "done" &&
+    !task.accepted_run_id &&
+    task.accepted_result === null
+  ) {
+    return (
+      <span className="status-pill done">
+        <X size={13} />
+        Dismissed
+      </span>
+    );
+  }
   const Icon =
     status === "working"
       ? RefreshCw

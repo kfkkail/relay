@@ -71,13 +71,13 @@ async function fixture(fn) {
 }
 it("validates checksum and never submits when authorization response is lost", async () =>
   fixture(async ({ workspace, job, bytes }) => {
-    const invoke = vi.fn(async () => ({ status: "validated" }));
+    const invoke = vi.fn(async (_, authorize) => authorize());
     const request = vi.fn(async (_url, init) => {
       if (JSON.parse(init.body).action === "begin") throw new Error("timeout");
       return {};
     });
     await runPrinterJob(job, request, async () => bytes, { workspace, invoke });
-    expect(invoke.mock.calls.map((c) => c[0].action)).toEqual(["prepare"]);
+    expect(invoke.mock.calls.map((c) => c[0].action)).toEqual(["submit"]);
     expect(request.mock.calls.map((c) => JSON.parse(c[1].body).action)).toEqual(
       ["begin", "result"],
     );
@@ -89,39 +89,37 @@ it("validates checksum and never submits when authorization response is lost", a
   }));
 it("submits only once and reports uncertainty after a lost print receipt", async () =>
   fixture(async ({ workspace, job, bytes }) => {
-    const invoke = vi.fn(async (op) => {
-      if (op.action === "print") throw new Error("timeout");
-      return { status: "validated" };
+    const invoke = vi.fn(async (_, authorize) => {
+      await authorize();
+      throw new Error("timeout");
     });
     const request = vi.fn(async () => ({ authorized: true }));
     await runPrinterJob(job, request, async () => bytes, { workspace, invoke });
-    expect(invoke.mock.calls.map((c) => c[0].action)).toEqual([
-      "prepare",
-      "print",
-    ]);
+    expect(invoke.mock.calls.map((c) => c[0].action)).toEqual(["submit"]);
     expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({
       status: "uncertain",
     });
   }));
 it("records confirmed job ID without involving Codex", async () =>
   fixture(async ({ workspace, job, bytes }) => {
-    const invoke = vi.fn(async (op) => ({
-      status:
-        op.action === "status"
-          ? "completed"
-          : op.action === "print"
-            ? "accepted"
-            : "validated",
-      jobId: "25",
-    }));
+    const invoke = vi.fn(async (op, authorize) => {
+      if (authorize) await authorize();
+      return {
+        status: op.action === "status" ? "completed" : "accepted",
+        jobId: "25",
+      };
+    });
     const request = vi.fn(async () => ({ authorized: true }));
     await runPrinterJob(job, request, async () => bytes, { workspace, invoke });
     expect(invoke.mock.calls.map((c) => c[0].action)).toEqual([
-      "prepare",
-      "print",
+      "submit",
       "status",
     ]);
     expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({
+      status: "accepted",
+      job_id: "25",
+    });
+    expect(JSON.parse(request.mock.calls[2][1].body)).toMatchObject({
       status: "completed",
       job_id: "25",
     });
@@ -256,4 +254,67 @@ it("setup worker records readiness and never asks for print authorization", asyn
       device: office,
     });
     expect(request).toHaveBeenCalledTimes(1);
+  }));
+it("keeps continuous tones unless line art was explicitly selected", () => {
+  const pixels = Buffer.from([0, 152, 153, 255]);
+  expect(imagePdf(pixels, 2, 2).toString("latin1")).toContain(
+    "/BitsPerComponent 8",
+  );
+  expect(imagePdf(pixels, 2, 2, undefined, true).toString("latin1")).toContain(
+    "/BitsPerComponent 1",
+  );
+});
+
+it("retries only receipt metadata on lost acknowledgement", async () =>
+  fixture(async ({ workspace, job, bytes }) => {
+    const invoke = vi.fn(async (_, authorize) => {
+      await authorize();
+      return { status: "accepted", jobId: "42" };
+    });
+    const reports = [];
+    await runPrinterJob(
+      job,
+      async (_, init) => {
+        const data = JSON.parse(init.body);
+        if (data.action === "begin") return { authorized: true };
+        reports.push(data.status);
+        throw Error("timeout");
+      },
+      async () => bytes,
+      { workspace, invoke },
+    );
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(reports).toEqual(["accepted", "accepted"]);
+  }));
+
+it("uses a verified inline PNG once and rejects corrupt bytes before authorization", async () =>
+  fixture(async ({ workspace, job, bytes }) => {
+    const download = vi.fn(),
+      request = vi.fn(async () => ({ authorized: true }));
+    const invoke = vi.fn(async (op, authorize) => {
+      if (authorize) await authorize();
+      return {
+        jobId: "17",
+        status: op.action === "status" ? "completed" : "accepted",
+      };
+    });
+    await runPrinterJob(
+      { ...job, inline_png: Buffer.alloc(bytes.length).toString("base64") },
+      request,
+      download,
+      { workspace, invoke },
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    expect(JSON.parse(request.mock.calls[0][1].body).status).toBe("failed");
+    await runPrinterJob(
+      { ...job, inline_png: bytes.toString("base64") },
+      request,
+      download,
+      { workspace, invoke },
+    );
+    expect(invoke.mock.calls.map(([op]) => op.action)).toEqual([
+      "submit",
+      "status",
+    ]);
+    expect(download).not.toHaveBeenCalled();
   }));

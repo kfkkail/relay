@@ -114,3 +114,52 @@ it("returns native print jobs without an agent task to capable workers only", as
     printerJob: { id: "printer-job", kind: "print" },
   });
 });
+
+it("never claims an agent run for a dedicated priority print slot", async () => {
+  mocks.rpc.mockResolvedValueOnce({ data: null, error: null });
+  const response = await POST(
+    new Request("https://relay.example/api/worker/runs/claim", {
+      method: "POST",
+      body: JSON.stringify({
+        capabilities: ["native_printers"],
+        native_only: true,
+      }),
+    }),
+  );
+  expect(response.status).toBe(204);
+  expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith("claim_printer_job", {
+    p_worker: "worker",
+  });
+});
+
+it("negotiates a one-time PNG handoff and never retries an ambiguous claim", async () => {
+  const post = () =>
+    POST(
+      new Request("https://relay.example/api/worker/runs/claim", {
+        method: "POST",
+        body: JSON.stringify({
+          capabilities: ["native_printers", "print_handoff_v1"],
+          native_only: true,
+        }),
+      }),
+    );
+  mocks.rpc.mockResolvedValueOnce({
+    data: { id: "job", kind: "print", inline_png: "YQ==" },
+    error: null,
+  });
+  const r = await post();
+  expect((await r.json()).printerJob.inline_png).toBe("YQ==");
+  expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith("claim_print_handoff", {
+    p_worker: "worker",
+  });
+  mocks.rpc
+    .mockResolvedValueOnce({ error: { code: "PGRST202" } })
+    .mockResolvedValueOnce({ data: null, error: null });
+  expect((await post()).status).toBe(204);
+  expect(mocks.rpc).toHaveBeenLastCalledWith("claim_printer_job", {
+    p_worker: "worker",
+  });
+  mocks.rpc.mockResolvedValueOnce({ error: new Error("timeout") });
+  expect((await post()).status).toBeGreaterThanOrEqual(400);
+  expect(mocks.rpc).toHaveBeenCalledTimes(4);
+});

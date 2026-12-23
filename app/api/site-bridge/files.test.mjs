@@ -229,3 +229,132 @@ it("fails before writing on traversal, tampering or oversized downloads", async 
     downloadInputs(run, [file], ".", oversized.download),
   ).rejects.toThrow("exceeds");
 });
+
+it("queues only authenticated explicit monochrome uploads using the bound owner", async () => {
+  const { POST } = await import("./print/route");
+  const bytes = pdf();
+  const settings = {
+    printer_alias: "Office",
+    mode: "monochrome",
+    media: "na_letter_8.5x11in",
+  };
+  const submit = (options, auth = "Bearer " + token) =>
+    POST(
+      new Request(origin, {
+        method: "POST",
+        body: bytes,
+        headers: {
+          authorization: auth,
+          "content-type": "application/pdf",
+          "content-length": String(bytes.length),
+          "x-request-id": task,
+          "x-file-name": "page.pdf",
+          "x-content-sha256": digest(bytes),
+          "x-print-settings": JSON.stringify(options),
+        },
+      }),
+    );
+  expect((await submit(settings, "")).status).toBe(401);
+  for (const extra of [
+    { mode: "color" },
+    { owner },
+    { copies: 2 },
+    { printer_alias: "" },
+    { uri: "ipp://example" },
+    { dpi: 900 },
+  ]) {
+    expect((await submit({ ...settings, ...extra })).status).toBe(400);
+  }
+  expect(admin).not.toHaveBeenCalled();
+  db.rpc.mockResolvedValue({ data: task });
+  expect((await submit(settings)).status).toBe(202);
+  expect(db.rpc).toHaveBeenCalledWith(
+    "queue_alias_print",
+    expect.objectContaining({
+      p_owner: owner,
+      p_id: task,
+      p_alias: "Office",
+      p_inline: true,
+      p_file: [...storage.keys()][0],
+    }),
+  );
+});
+
+it("queues compact Letter PNGs in one call, falling back only for an absent RPC", async () => {
+  const { POST } = await import("./print/route");
+  const bytes = await sharp({
+    create: { width: 512, height: 512, channels: 3, background: "#808080" },
+  })
+    .png({ compressionLevel: 0 })
+    .toBuffer();
+  const settings = {
+    printer_alias: "Office",
+    mode: "monochrome",
+    media: "na_letter_8.5x11in",
+  };
+  const submit = (hash) =>
+    POST(
+      new Request(origin, {
+        method: "POST",
+        body: bytes,
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "image/png",
+          "content-length": String(bytes.length),
+          "x-request-id": task,
+          "x-file-name": "page.png",
+          "x-content-sha256": hash,
+          "x-print-settings": JSON.stringify(settings),
+        },
+      }),
+    );
+  db.rpc.mockResolvedValue({ data: task });
+  expect((await submit("0".repeat(64))).status).toBe(422);
+  expect(storage.size).toBe(0);
+  expect((await submit(digest(bytes))).status).toBe(202);
+  expect(storage.size).toBe(0);
+  expect(db.insert).not.toHaveBeenCalled();
+  expect(db.rpc).toHaveBeenCalledTimes(1);
+  const [rpc, args] = db.rpc.mock.calls[0];
+  expect(rpc).toBe("queue_direct_png");
+  const compact = Buffer.from(args.p_png, "base64");
+  expect(compact.length).toBeLessThan(bytes.length);
+  expect(args.p_sha).toBe(digest(compact));
+  db.rpc.mockResolvedValueOnce({
+    error: { code: "timeout", message: "uncertain" },
+  });
+  expect((await submit(digest(bytes))).status).toBe(503);
+  expect(storage.size).toBe(0);
+  db.rpc.mockResolvedValueOnce({ error: { code: "PGRST202" } });
+  expect((await submit(digest(bytes))).status).toBe(202);
+  expect(storage.size).toBe(1);
+  expect(db.rpc.mock.calls.at(-1)[0]).toBe("queue_alias_print");
+});
+
+it("serves verified database bytes to legacy workers only for matching file metadata", async () => {
+  const { GET } = await import("../worker/printer-jobs/[jobId]/file/route");
+  const bytes = Buffer.from("sample");
+  const file = {
+    id: randomUUID(),
+    mime_type: "image/png",
+    sha256: digest(bytes),
+    byte_size: bytes.length,
+  };
+  const fetchFile = (payload) => {
+    db.maybeSingle
+      .mockResolvedValueOnce({ data: worker })
+      .mockResolvedValueOnce({ data: { file } })
+      .mockResolvedValueOnce({ data: file })
+      .mockResolvedValueOnce({ data: { payload } });
+    return GET(
+      new Request(origin, {
+        headers: { authorization: "Bearer relay_fixture" },
+      }),
+      { params: Promise.resolve({ jobId: task }) },
+    );
+  };
+  expect((await fetchFile("\\x0000")).status).toBe(422);
+  const response = await fetchFile("\\x" + bytes.toString("hex"));
+  expect(response.status).toBe(200);
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+});

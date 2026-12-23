@@ -22,9 +22,12 @@ import {
   PHOTO,
   glossyPhotoReady,
   isLabelPrinter,
-  loadedLabelMedia,
+  labelReady,
+  ROLL_62,
+  rollRange,
   isContinuousRoll,
   mediaDimensions,
+  fittedLength,
 } from "./printer-media.mjs";
 
 function requireValue(condition, message) {
@@ -94,21 +97,21 @@ const requested = [
   "urf-supported",
 ];
 
-export function jobOptions(p, attrs) {
+export function jobOptions(p, attrs, cached = false, rollLength) {
   requireValue(
     attrs["printer-uuid"] === p.uuid &&
       attrs["printer-make-and-model"] === p.model,
     "Printer identity mismatch",
   );
   requireValue(
-    attrs["printer-is-accepting-jobs"] === "true",
+    cached || attrs["printer-is-accepting-jobs"] === "true",
     "Printer not accepting jobs",
   );
   const photo = p.media === PHOTO;
   const format = p.ppd || p.directDpi ? "image/urf" : "application/pdf";
   if (p.directDpi)
     requireValue(
-      directResolution(attrs, p.media) === p.directDpi &&
+      directResolution(attrs, p.media, p.directDpi) === p.directDpi &&
         rasterGeometry(p.media, p.directDpi),
       "Advertised raster resolution or media changed; recheck setup",
     );
@@ -122,13 +125,13 @@ export function jobOptions(p, attrs) {
     );
   else if (p.media !== LETTER)
     requireValue(
-      isLabelPrinter(p.model) &&
-        p.directDpi &&
-        loadedLabelMedia(attrs) === p.media,
+      isLabelPrinter(p.model) && p.directDpi && labelReady(p.media, attrs),
       "Unsupported label print path",
     );
   for (const [key, value] of [
-    ...(photo || p.media === LETTER ? [["media-ready", p.media]] : []),
+    ...(cached || (!photo && p.media !== LETTER)
+      ? []
+      : [["media-ready", p.media]]),
     ["document-format-supported", format],
     ["print-color-mode-supported", photo ? "color" : "monochrome"],
     ["sides-supported", "one-sided"],
@@ -141,20 +144,33 @@ export function jobOptions(p, attrs) {
     /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
     "Cannot verify one copy",
   );
+  if (rollLength !== undefined)
+    requireValue(
+      labelReady(p.media, attrs, rollLength),
+      "Label length outside supported roll range",
+    );
+  return optionsFor(p, format, photo, attrs, rollLength);
+}
+
+function optionsFor(p, format, photo, attrs, rollLength) {
   const roll = isContinuousRoll(p.media) ? mediaDimensions(p.media) : null;
-  const margins = ["top", "bottom", "left", "right"]
-    .map((side, i) => {
-      const key = "media-" + side + "-margin";
-      const value = attrs["media-col-ready"]?.match(
-        new RegExp(key + "=([0-9]+)(?=[ ,}])"),
-      )?.[1];
-      const fallback = roll?.widthMm === 62 ? (i < 2 ? 303 : 154) : undefined;
-      return value || fallback
-        ? ` MEMBER integer ${key} ${value ?? fallback}`
-        : "";
-    })
-    .filter(Boolean)
-    .join("\n");
+  const margins = !roll
+    ? ""
+    : ["top", "bottom", "left", "right"]
+        .map((side, i) => {
+          const key = "media-" + side + "-margin";
+          const value = attrs["media-col-ready"]?.match(
+            new RegExp(key + "=([0-9]+)(?=[ ,}])"),
+          )?.[1];
+          const fallback =
+            roll?.widthMm === 62 ? (i < 2 ? 303 : 154) : undefined;
+          return value || fallback
+            ? ` MEMBER integer ${key} ${value ?? fallback}`
+            : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+
   const mediaOption = photo
     ? `ATTR collection media-col {
  MEMBER collection media-size {
@@ -167,7 +183,7 @@ export function jobOptions(p, attrs) {
       ? `ATTR collection media-col {
  MEMBER collection media-size {
   MEMBER integer x-dimension ${Math.round(roll.widthMm * 100)}
-  MEMBER integer y-dimension ${Math.round(roll.heightMm * 100)}
+  MEMBER integer y-dimension ${rollLength ?? Math.round(roll.heightMm * 100)}
  }
  MEMBER keyword media-source main
  MEMBER keyword media-type roll
@@ -224,7 +240,37 @@ function ghostscriptEnvironment(root, env, bundle) {
   }
 }
 
-function validatePdf(pdf, env, run) {
+// Ask the existing nullpage pass for the effective page size in points.
+// EndPage reason 2 is device teardown, not an output page. Keep IPP units
+// (hundredths of a millimetre) all the way through validation and submission.
+const measurePage =
+  "<< /EndPage { exch pop 2 ne dup { (RelayPage ) print currentpagedevice /PageSize get == } if } bind >> setpagedevice";
+function labelLength(output, range) {
+  const sizes = [...output.matchAll(/^RelayPage (.*)$/gm)];
+  const size =
+    sizes.length === 1 && /^\[([0-9.]+) ([0-9.]+)\]$/.exec(sizes[0][1]);
+  const width = (Number(size?.[1]) * 2540) / 72;
+  const length = Math.round((Number(size?.[2]) * 2540) / 72);
+  requireValue(
+    Number.isFinite(width) &&
+      width > 0 &&
+      Number.isSafeInteger(length) &&
+      length > 0,
+    "Cannot verify label page size",
+  );
+  // Accept PDF generators that round the page width to whole points.
+  if (Math.abs(width - (range?.widthMm ?? 62) * 100) <= 20) return length;
+  // Old registrations keep their existing 50 mm fallback until setup.
+  return range
+    ? Math.round(
+        fittedLength(range, width, (Number(size[2]) * 2540) / 72) * 100,
+      )
+    : 5000;
+}
+
+function validatePdf(pdf, env, run, media) {
+  const range = rollRange(media);
+  const roll = media === ROLL_62 || range;
   const fd = openSync(pdf, "r");
   try {
     const header = Buffer.alloc(5);
@@ -244,6 +290,8 @@ function validatePdf(pdf, env, run) {
         "-dPDFSTOPONERROR",
         "-dPDFSTOPONWARNING",
         "-sDEVICE=nullpage",
+        ...(range ? ["-dUseCropBox"] : []),
+        ...(roll ? ["-c", measurePage] : []),
         "-f",
         pdf,
       ],
@@ -258,15 +306,20 @@ function validatePdf(pdf, env, run) {
     if (error.code === "ENOENT") throw new Error("Ghostscript is required");
     throw new Error("PDF validation failed");
   }
-  const range = /^Processing pages 1 through ([1-9]\d*)\.\s*$/m.exec(output);
+  const pageRange = /^Processing pages 1 through ([1-9]\d*)\.\s*$/m.exec(
+    output,
+  );
   const pages = [...output.matchAll(/^Page ([1-9]\d*)\s*$/gm)];
   requireValue(
-    range &&
-      Number(range[1]) === pages.length &&
+    pageRange &&
+      Number(pageRange[1]) === pages.length &&
       pages.every((page, index) => Number(page[1]) === index + 1),
     "Cannot verify PDF page count",
   );
-  return pages.length;
+  return {
+    pages: pages.length,
+    rollLength: roll ? labelLength(output, range) : undefined,
+  };
 }
 
 // Apple Raster has a 12-byte file header, 32-byte page headers, then
@@ -402,8 +455,8 @@ function render(root, dir, p, pdf, pages, env, bundle, run) {
 
 // No printer-supplied executable profile or PPD. A bounded, fixed local
 // Ghostscript device emits standard 8-bit sGray or 24-bit sRGB Apple Raster directly.
-export function renderDirect(dir, p, pdf, pages, env, run) {
-  const geometry = rasterGeometry(p.media, p.directDpi);
+export function renderDirect(dir, p, pdf, pages, env, run, rollLength) {
+  const geometry = rasterGeometry(p.media, p.directDpi, rollLength);
   requireValue(
     geometry && (p.media === LETTER || pages === 1),
     "Labels and photos require exactly one page",
@@ -423,6 +476,7 @@ export function renderDirect(dir, p, pdf, pages, env, run) {
       "-dPDFSTOPONWARNING",
       "-dFIXEDMEDIA",
       "-dPDFFitPage",
+      ...(rollRange(p.media) ? ["-dUseCropBox"] : []),
       "-sDEVICE=urf",
       p.media === PHOTO ? "-dcupsColorSpace=19" : "-dcupsColorSpace=18",
       "-dcupsBitsPerColor=8",
@@ -457,6 +511,12 @@ export function printCommand(
   configuration,
 ) {
   const [action, target, path] = args;
+  // Agent tasks must never resolve aliases from a separate workspace file.
+  // Native jobs supply the database snapshot and authorization callback.
+  if (!configuration && process.env.RELAY_AGENT_TASK === "1")
+    throw new Error(
+      "Use get_printers and print_document through Relay. Local printer discovery is disabled for agent tasks.",
+    );
   const config = join(root, ".relay/printers.json");
   const { bundle = false, printers = [] } =
     configuration ??
@@ -480,11 +540,16 @@ export function printCommand(
       ...new Set(found.trim().split(/\s+/).filter(Boolean).map(endpoint)),
     ];
   }
+  const preflight =
+    action === "validate-letter" &&
+    args.length === 2 &&
+    configuration?.registeredLetter === true;
   const inspect = action === "inspect" && args.length === 2;
   const status =
     action === "status" && args.length === 3 && /^[1-9]\d{0,15}$/.test(path);
   requireValue(
-    inspect ||
+    preflight ||
+      inspect ||
       status ||
       (["check", "--print"].includes(action) && args.length === 3),
     "Use discover, inspect URI, check ALIAS PDF or --print ALIAS PDF",
@@ -502,6 +567,17 @@ export function printCommand(
     "Expected local .relay directory",
   );
   const dir = mkdtempSync(join(scratch, "ipp-"));
+  let deferred = false;
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  const timings = {};
+  const timed = (key, fn) => {
+    const start = performance.now();
+    try {
+      return fn();
+    } finally {
+      timings[key] = Math.round(performance.now() - start);
+    }
+  };
   try {
     function request(operation, attributes, file) {
       const test = join(dir, operation + ".test");
@@ -529,10 +605,41 @@ export function printCommand(
         ),
       );
     }
-    const attrs = request(
-      "Get-Printer-Attributes",
-      "ATTR keyword requested-attributes " + requested.join(","),
-    );
+    const inspectDevice = () =>
+      request(
+        "Get-Printer-Attributes",
+        "ATTR keyword requested-attributes " + requested.join(","),
+      );
+    // A registered W8 profile determines the fixed Validate-Job attributes.
+    // Only the final live check can permit transmission of the document.
+    if (preflight) {
+      requireValue(
+        p.media === LETTER && !p.ppd && rasterGeometry(LETTER, p.directDpi),
+        "Invalid Letter profile",
+      );
+      const options = optionsFor(p, "image/urf", false);
+      request("Validate-Job", options);
+      return options;
+    }
+    const validated =
+      action === "--print" &&
+      configuration?.authorize &&
+      configuration.registeredLetter &&
+      configuration.imageRaster &&
+      p.media === LETTER &&
+      !p.ppd &&
+      rasterGeometry(LETTER, p.directDpi) &&
+      configuration.validatedOptions === optionsFor(p, "image/urf", false);
+    const early =
+      configuration?.authorize &&
+      p.media === LETTER &&
+      p.directDpi &&
+      configuration.initial;
+    const attrs = validated
+      ? null
+      : early || timed("capabilities_ms", inspectDevice);
+    if (validated) timings.validate_job_ms = configuration.validationMs;
+    if (early) timings.capabilities_ms = configuration.lookupMs;
     if (inspect) return attrs;
     if (status) {
       requireValue(
@@ -558,21 +665,64 @@ export function printCommand(
         jobId: path,
       };
     }
-    const options = jobOptions(p, attrs);
-    const pdf = workspaceFile(root, path);
-    ghostscriptEnvironment(root, env, bundle);
-    const pages = validatePdf(pdf, { ...env, TMPDIR: dir }, run);
-    if (configuration?.maxPages)
+    let rollLength;
+    let options = validated
+      ? configuration.validatedOptions
+      : jobOptions(p, attrs, !!early && configuration.cached === true);
+    let file;
+    if (configuration?.imageRaster) {
       requireValue(
-        pages <= configuration.maxPages,
-        "Document exceeds the native print page limit",
+        p.media === LETTER &&
+          p.directDpi &&
+          configuration.authorize &&
+          Buffer.isBuffer(configuration.imageRaster),
+        "Unexpected image raster",
       );
-    request("Validate-Job", options);
-    const file = p.directDpi
-      ? renderDirect(dir, p, pdf, pages, env, run)
-      : p.ppd
-        ? render(root, dir, p, pdf, pages, env, bundle, run)
-        : pdf;
+      file = timed("render_ms", () => {
+        const raster = join(dir, "image.urf");
+        writeFileSync(raster, configuration.imageRaster, {
+          mode: 0o600,
+          flag: "wx",
+        });
+        const fd = openSync(raster, "r");
+        try {
+          validateRaster(
+            fd,
+            configuration.imageRaster.length,
+            1,
+            rasterGeometry(p.media, p.directDpi),
+          );
+        } finally {
+          closeSync(fd);
+        }
+        return raster;
+      });
+      if (!validated)
+        timed("validate_job_ms", () => request("Validate-Job", options));
+    } else {
+      const pdf = workspaceFile(root, path);
+      ghostscriptEnvironment(root, env, bundle);
+      const measured = timed("pdf_validation_ms", () =>
+        validatePdf(pdf, { ...env, TMPDIR: dir }, run, p.media),
+      );
+      const { pages } = measured;
+      rollLength = measured.rollLength;
+      if (rollLength !== undefined)
+        options = jobOptions(p, attrs, false, rollLength);
+      if (configuration?.maxPages)
+        requireValue(
+          pages <= configuration.maxPages,
+          "Document exceeds the native print page limit",
+        );
+      timed("validate_job_ms", () => request("Validate-Job", options));
+      file = timed("render_ms", () =>
+        p.directDpi
+          ? renderDirect(dir, p, pdf, pages, env, run, rollLength)
+          : p.ppd
+            ? render(root, dir, p, pdf, pages, env, bundle, run)
+            : pdf,
+      );
+    }
     const details = {
       printer: p.alias,
       media: p.media,
@@ -581,18 +731,48 @@ export function printCommand(
       sides: "one-sided",
     };
     if (action === "check") return { ...details, status: "validated" };
-    try {
-      const receipt = request("Print-Job", options, file);
-      const id = receipt["job-id"];
-      requireValue(/^[1-9]\d*$/.test(id), "Missing job ID");
-      return { ...details, status: "accepted", jobId: id };
-    } catch {
-      throw new Error(
-        "Submission uncertain. Do not retry. Check printer job history.",
-      );
+    const submit = () => {
+      try {
+        const receipt = timed("submit_ms", () =>
+          request("Print-Job", options, file),
+        );
+        const id = receipt["job-id"];
+        requireValue(/^[1-9]\d*$/.test(id), "Missing job ID");
+        return {
+          ...details,
+          status: "accepted",
+          jobId: id,
+          ...(configuration?.authorize ? { timings } : {}),
+        };
+      } catch {
+        throw new Error(
+          "Submission uncertain. Do not retry. Check printer job history.",
+        );
+      }
+    };
+    if (configuration?.authorize) {
+      // Keep the validated artifact private in this process across the DB gate.
+      // Always refresh physical identity and stock immediately before sending.
+      const pending = Promise.resolve()
+        .then(() => configuration.authorize())
+        .then((ok) => {
+          requireValue(ok === true, "Print authorization unavailable");
+          const fresh = timed("recheck_ms", inspectDevice);
+          requireValue(
+            jobOptions(p, fresh, false, rollLength) === options,
+            "Printer options changed",
+          );
+          const receipt = submit();
+          if (early) receipt.stable = fresh;
+          return receipt;
+        })
+        .finally(cleanup);
+      deferred = true;
+      return pending;
     }
+    return submit();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (!deferred) cleanup();
   }
 }
 

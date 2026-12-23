@@ -3,10 +3,12 @@ import { parseMyWorkFilter, parseTaskFilter, safeReturnPath } from "./routing";
 
 describe("route parsing", () => {
   it("accepts supported filters and falls back for unknown values", () => {
+    expect(parseTaskFilter("active")).toBe("active");
+    expect(parseTaskFilter("ready")).toBe("ready");
     expect(parseTaskFilter("waiting")).toBe("waiting");
-    expect(parseTaskFilter("unknown")).toBe("ready");
-    expect(parseTaskFilter("inbox")).toBe("ready");
-    expect(parseTaskFilter(undefined)).toBe("ready");
+    expect(parseTaskFilter("unknown")).toBe("active");
+    expect(parseTaskFilter("inbox")).toBe("active");
+    expect(parseTaskFilter(undefined)).toBe("active");
     expect(parseMyWorkFilter("snoozed")).toBe("snoozed");
     expect(parseMyWorkFilter(undefined)).toBe("active");
   });

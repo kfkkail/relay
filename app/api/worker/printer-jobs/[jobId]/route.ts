@@ -22,6 +22,25 @@ const bodySchema = z.discriminatedUnion("action", [
       action: z.literal("result"),
       status: z.enum(["accepted", "completed", "failed", "uncertain"]),
       message: z.string().max(500),
+      timings: z
+        .partialRecord(
+          z.enum([
+            "download_ms",
+            "begin_ms",
+            "conversion_ms",
+            "capabilities_ms",
+            "pdf_validation_ms",
+            "render_ms",
+            "validate_job_ms",
+            "recheck_ms",
+            "submit_ms",
+            "worker_to_accept_ms",
+            "history_ms",
+            "worker_to_history_ms",
+          ]),
+          z.number().int().nonnegative().max(3600000),
+        )
+        .optional(),
       job_id: z
         .string()
         .regex(/^[1-9][0-9]{0,15}$/)
@@ -64,7 +83,7 @@ export async function POST(
     }
     const { data: job, error: readError } = await db
       .from("printer_jobs")
-      .select("id,kind,status")
+      .select("id,kind,status,result,created_at,started_at")
       .eq("id", jobId)
       .eq("worker_id", worker.id)
       .eq("user_id", worker.user_id)
@@ -79,18 +98,45 @@ export async function POST(
       result = { devices: body.devices };
     } else {
       status = body.status;
+      const history =
+        job.status === "accepted" &&
+        body.job_id &&
+        job.result?.job_id === body.job_id &&
+        (status === "completed" || status === "uncertain");
+
       if (
         (status === "accepted" || status === "completed") &&
         (!["test", "print"].includes(job.kind) ||
-          job.status !== "submitting" ||
+          (!history && job.status !== "submitting") ||
           !body.job_id)
       )
         throw new ApiError("Invalid submission result.", 409);
       if (job.status === "submitting" && status === "failed")
         status = "uncertain";
-      if (!["working", "submitting"].includes(job.status))
+      if (!history && !["working", "submitting"].includes(job.status))
         throw new ApiError("Printer job already finalized.", 409);
-      result = { message: body.message, job_id: body.job_id ?? null };
+      const timings = {
+        ...body.timings,
+        queue_ms: Date.parse(job.started_at) - Date.parse(job.created_at),
+      };
+      result = {
+        message: body.message,
+        job_id: body.job_id ?? null,
+        timings,
+        accepted_at: history
+          ? job.result.accepted_at
+          : status === "accepted"
+            ? new Date().toISOString()
+            : null,
+      };
+      console.info(
+        JSON.stringify({
+          event: "printer_result",
+          id: job.id,
+          status,
+          ...timings,
+        }),
+      );
     }
     const { data, error } = await db
       .from("printer_jobs")

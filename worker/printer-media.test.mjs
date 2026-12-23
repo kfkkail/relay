@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
+  labelReady,
   mediaDimensions,
   loadedLabelMedia,
   directResolution,
@@ -14,17 +15,19 @@ import {
   discoveredDevice,
   setupPrinter,
   testPdf,
+  imagePdf,
 } from "./native-printer-child.mjs";
 import { continuousRollLabel } from "../lib/continuous-roll";
 import { renderDirect, printCommand, jobOptions } from "./print.mjs";
 const uuid = "urn:uuid:11111111-2222-3333-4444-555555555555";
 const uri = "ipp://192.168.1.235:631/ipp/print";
-const roll = "roll_current_62x0mm";
+const legacy = "roll_current_62x0mm";
+const roll = "relay_roll_30000_62x12.7mm";
 const attrs = {
   "printer-uuid": uuid,
   "printer-make-and-model": "Brother QL-810W",
   "printer-is-accepting-jobs": "true",
-  "media-ready": roll,
+  "media-ready": legacy,
   "media-col-ready": "{media-size={x-dimension=6200 y-dimension=1270-100000}}",
   "document-format-supported": "application/octet-stream,image/urf",
   "print-color-mode-supported": "monochrome",
@@ -50,7 +53,7 @@ it("detects a 62 mm continuous roll, not the default label", () => {
   ).toBeNull();
   expect(loadedLabelMedia({ ...attrs, "media-col-ready": "" })).toBeNull();
   expect(
-    loadedLabelMedia({ ...attrs, "media-ready": roll + ",om_label_29x90mm" }),
+    loadedLabelMedia({ ...attrs, "media-ready": legacy + ",om_label_29x90mm" }),
   ).toBeNull();
   expect(
     loadedLabelMedia({ ...attrs, "media-ready": "om_label_29x90mm" }),
@@ -75,7 +78,7 @@ it.each([
   expect(device.supported).toBe(true);
   const { media } = device;
   expect(continuousRollLabel(media)).toBe(
-    `${width} × ${min / 100} mm (continuous roll)`,
+    `${width} mm roll (automatic length, ${min / 100}–300 mm)`,
   );
   expect(rasterGeometry(media, 300)).toMatchObject({
     width: Math.round((width * 300) / 25.4),
@@ -256,7 +259,7 @@ it.skipIf(!gsAvailable)(
         printCommand(
           ["check", "label", pdf],
           root,
-          (c, a, o) => run(c, a, o).replace?.(roll, "om_label_29x90mm") ?? "",
+          (c, a, o) => run(c, a, o).replace?.(legacy, "om_label_29x90mm") ?? "",
           config,
         ),
       ).toThrow();
@@ -386,3 +389,142 @@ it.skipIf(!gsAvailable)(
     }
   },
 );
+
+it("honors only explicitly advertised grayscale resolution overrides", () => {
+  const attrs = { "urf-supported": "W8,RS300-600" };
+  expect(directResolution(attrs, LETTER, 600)).toBe(600);
+  expect(directResolution(attrs, LETTER, 360)).toBeNull();
+  expect(
+    directResolution({ "urf-supported": "SRGB24,RS600" }, LETTER, 600),
+  ).toBeNull();
+});
+// Real PDF interpretation and URF encoding. Only IPP transport is simulated.
+it.skipIf(!gsAvailable).each([
+  ["custom_62x24mm", 2400],
+  ["custom_62x74.5mm", 7450],
+  ["image", 5164],
+  ["custom_62x24mm", 2400, true],
+  ["custom_62x74.5mm", 7450, true],
+  [LETTER, 5000, true],
+  ["custom_62x12mm", null, true],
+  ["custom_62x90mm", null, true],
+  ["custom_62x12mm", null],
+  ["custom_62x90mm", null],
+])(
+  "checks and submits the same measured cut for %s",
+  async (paper, expected, old = false) => {
+    const root = mkdtempSync(join(tmpdir(), "relay-roll-"));
+    try {
+      const pdf = join(root, "label.pdf");
+      writeFileSync(
+        pdf,
+        paper === "image"
+          ? imagePdf(Buffer.alloc(620 * 500), 620, 500, roll)
+          : testPdf(paper),
+      );
+      let checks = 0,
+        conversions = 0;
+      const operations = [];
+      const run = (command, args, options) => {
+        if (command === "gs") {
+          conversions++;
+          return execFileSync(command, args, options);
+        }
+        const script = readFileSync(args.at(-1), "utf8");
+        const response = "RECEIVED: 100 bytes\n status-code = successful-ok\n";
+        if (script.includes("Get-Printer-Attributes")) {
+          checks++;
+          // Simulate a change after authorization that still permits the default cut.
+          const limit =
+            paper === "custom_62x90mm" && checks === 2 ? 6000 : 100000;
+          return (
+            response +
+            Object.entries(attrs)
+              .map(
+                ([k, v]) =>
+                  " " +
+                  k +
+                  " (keyword) = " +
+                  v.replace("100000", String(limit)),
+              )
+              .join("\n")
+          );
+        }
+        const operation = script.match(/OPERATION (\S+)/)[1];
+        operations.push(operation);
+        expect(script).toContain(
+          "MEMBER integer y-dimension " + (expected ?? 9000) + "\n",
+        );
+        if (operation === "Print-Job") {
+          const raster = readFileSync(args[args.indexOf("-f") + 1]);
+          expect(raster.readUInt32BE(24)).toBe(732);
+          expect(raster.readUInt32BE(28)).toBe(
+            Math.round((expected * 300) / 2540),
+          );
+        }
+        return response + " job-id (integer) = 42\n";
+      };
+      const submit = async () =>
+        printCommand(["--print", "label", pdf], root, run, {
+          printers: [
+            {
+              alias: "label",
+              uri,
+              uuid,
+              model: attrs["printer-make-and-model"],
+              media: old ? legacy : roll,
+              directDpi: 300,
+            },
+          ],
+          maxPages: 1,
+          authorize: () => true,
+        });
+      if (expected === null) {
+        await expect(submit()).rejects.toThrow(
+          /label|outside supported roll range/i,
+        );
+        expect(operations).toEqual(
+          paper === "custom_62x12mm" ? [] : ["Validate-Job"],
+        );
+      } else {
+        await expect(submit()).resolves.toMatchObject({ status: "accepted" });
+        expect(operations).toEqual(["Validate-Job", "Print-Job"]);
+        expect(checks).toBe(2);
+        expect(conversions).toBe(2);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it("rejects a cut outside the registered range and preserves fixed profiles", () => {
+  expect(rasterGeometry(roll, 300, 30001)).toBeNull();
+  expect(rasterGeometry(roll, 300, 1200)).toBeNull();
+  expect(mediaDimensions(legacy)).toEqual({ widthMm: 62, heightMm: 50 });
+  const short = loadedLabelMedia({
+    ...attrs,
+    "media-col-ready": "{media-size={x-dimension=6200 y-dimension=1270-4200}}",
+  });
+  expect(short).toBe("relay_roll_4200_62x12.7mm");
+  expect(rasterGeometry(short, 300, 4300)).toBeNull();
+  expect(
+    imagePdf(Buffer.alloc(100 * 500), 100, 500, short).toString(),
+  ).toContain(`/MediaBox [0 0 ${(62 * 72) / 25.4} ${(42 * 72) / 25.4}]`);
+});
+it("bounds cut lengths in IPP units even when the roll advertises a wider range", () => {
+  for (const length of [1270, 2400, 7450, 30000]) {
+    expect(labelReady(legacy, attrs, length)).toBe(true);
+  }
+  for (const length of [1269, 30001, 100000, 2400.5, NaN, "2400"]) {
+    expect(labelReady(legacy, attrs, length)).toBe(false);
+  }
+  expect(rasterGeometry(legacy, 300, 2400)).toEqual({
+    width: 732,
+    height: 283,
+    dpi: 300,
+  });
+  expect(rasterGeometry(LETTER, 300, 2400)).toEqual(
+    rasterGeometry(LETTER, 300),
+  );
+});

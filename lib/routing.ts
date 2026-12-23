@@ -1,8 +1,11 @@
 import type { TaskStatus } from "@/lib/types";
 
+export type TaskFilter = "active" | Exclude<TaskStatus, "inbox">;
+
 export type MyWorkFilter = "active" | "snoozed" | "done";
 
-const taskFilters = new Set<TaskStatus>([
+const taskFilters = new Set<TaskFilter>([
+  "active",
   "ready",
   "working",
   "waiting",
@@ -12,9 +15,9 @@ const myWorkFilters = new Set<MyWorkFilter>(["active", "snoozed", "done"]);
 
 export function parseTaskFilter(value: string | string[] | undefined) {
   const candidate = Array.isArray(value) ? value[0] : value;
-  return candidate && taskFilters.has(candidate as TaskStatus)
-    ? (candidate as TaskStatus)
-    : "ready";
+  return candidate && taskFilters.has(candidate as TaskFilter)
+    ? (candidate as TaskFilter)
+    : "active";
 }
 
 export function parseMyWorkFilter(value: string | string[] | undefined) {

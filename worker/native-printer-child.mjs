@@ -12,6 +12,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { deflateSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
+import { imageUrf } from "./image-urf.mjs";
 import { printCommand } from "./print.mjs";
 
 import {
@@ -21,6 +22,8 @@ import {
   isLabelPrinter,
   loadedLabelMedia,
   mediaDimensions,
+  rollRange,
+  fittedLength,
   directResolution,
 } from "./printer-media.mjs";
 const uuid = /^urn:uuid:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -191,7 +194,7 @@ export function discoveredDevice(uri, attrs, root, config) {
   const format =
     !label && includes(attrs, "document-format-supported", "application/pdf")
       ? "pdf"
-      : !label && urf && trustedPpd(root, config, device)
+      : !dpi && !label && urf && trustedPpd(root, config, device)
         ? "urf"
         : dpi
           ? "urf-direct"
@@ -312,8 +315,21 @@ function pageGeometry(keyword) {
     ? { w: 612, h: 792, margin: 36 }
     : { w: (d.widthMm * 72) / 25.4, h: (d.heightMm * 72) / 25.4, margin: 12 };
 }
-export function imagePdf(pixels, width, height, keyword = media) {
+export function imagePdf(
+  pixels,
+  width,
+  height,
+  keyword = media,
+  lineArt = false,
+) {
   const page = pageGeometry(keyword);
+  const range = rollRange(keyword);
+  if (range) {
+    // Include the existing image padding in the cut, before scaling to fit.
+    page.h =
+      (fittedLength(range, width, height, (page.margin * 25.4) / 72) * 72) /
+      25.4;
+  }
   const landscape = keyword === PHOTO && width > height;
   const [across, down] = landscape ? [height, width] : [width, height];
   const scale = Math.min(
@@ -331,6 +347,17 @@ export function imagePdf(pixels, width, height, keyword = media) {
       matrix.map((n) => (n === 0 ? "0" : n.toFixed(3))).join(" ") +
       " cm /Im0 Do Q",
   );
+  // Only explicit line art may discard midtones. PDF rows are byte aligned.
+  const binary = lineArt === true && keyword !== PHOTO;
+  if (binary) {
+    const stride = Math.ceil(width / 8);
+    const packed = Buffer.alloc(stride * height);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++)
+        if (pixels[y * width + x] >= 153)
+          packed[y * stride + (x >> 3)] |= 128 >> (x & 7);
+    pixels = packed;
+  }
   return pdfObjects([
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
@@ -346,7 +373,9 @@ export function imagePdf(pixels, width, height, keyword = media) {
         height +
         " /ColorSpace /" +
         (keyword === PHOTO ? "DeviceRGB" : "DeviceGray") +
-        " /BitsPerComponent 8 /Filter /FlateDecode",
+        " /BitsPerComponent " +
+        (binary ? 1 : 8) +
+        " /Filter /FlateDecode",
       deflateSync(pixels),
     ),
     stream("", commands),
@@ -382,7 +411,13 @@ export function testPdf(keyword = media) {
     stream("", text),
   ]);
 }
-export async function preparePdf(input, mime, output, keyword = media) {
+export async function preparePdf(
+  input,
+  mime,
+  output,
+  keyword = media,
+  lineArt = false,
+) {
   if (mime === "application/pdf" && keyword !== PHOTO) {
     writeFileSync(output, readFileSync(input), { mode: 0o600 });
     return;
@@ -391,10 +426,10 @@ export async function preparePdf(input, mime, output, keyword = media) {
     throw new Error("Unsupported print file");
   const { default: sharp } = await import("sharp");
   const image = sharp(input, { limitInputPixels: 25_000_000 });
-  if (keyword === PHOTO) {
+  {
     const meta = await image.metadata();
     if ("image/" + meta.format !== mime || (meta.pages ?? 1) !== 1)
-      throw new Error("Expected one matching photo");
+      throw new Error("Expected one matching image");
   }
   const pipeline = image.rotate().flatten({ background: "white" }).resize({
     width: 2400,
@@ -411,9 +446,13 @@ export async function preparePdf(input, mime, output, keyword = media) {
     .toBuffer({ resolveWithObject: true });
   if (info.channels !== (keyword === PHOTO ? 3 : 1))
     throw new Error("Cannot verify image channels");
-  writeFileSync(output, imagePdf(data, info.width, info.height, keyword), {
-    mode: 0o600,
-  });
+  writeFileSync(
+    output,
+    imagePdf(data, info.width, info.height, keyword, lineArt),
+    {
+      mode: 0o600,
+    },
+  );
 }
 // Setup never submits a document. Probe both local transports using the
 // saved identity, and use the real rendering / Validate-Job preflight.
@@ -440,9 +479,17 @@ export async function setupPrinter(
       if (!candidate || found.supported) candidate = found;
       if (!found.supported) continue;
       const variants = [found];
-      const dpi = directResolution(attrs);
-      if (found.format === "urf" && dpi)
-        variants.push({ ...found, format: "urf-direct", dpi });
+      // A retained PPD may still work if this host lacks direct URF.
+      // Only setup can switch profiles, never a pending physical job.
+      if (
+        found.media === media &&
+        found.format === "urf-direct" &&
+        trustedPpd(root, config, found)
+      ) {
+        const profile = { ...found, format: "urf" };
+        delete profile.dpi;
+        variants.push(profile);
+      }
       for (const variant of variants) {
         const p = { ...variant, alias: "selected" };
         if (variant.format === "urf-direct") p.directDpi = variant.dpi;
@@ -491,6 +538,12 @@ export async function setupPrinter(
   return candidate;
 }
 async function execute(root, request) {
+  const inputReady = request.waitForInput
+    ? new Promise((resolve) => {
+        process.once("message", (m) => resolve(m === "input-ready"));
+        process.once("disconnect", () => resolve(false));
+      })
+    : null;
   const config = readConfig(root);
   if (request.action === "discover") return discover(root, config);
   if (request.action === "setup")
@@ -518,7 +571,8 @@ async function execute(root, request) {
     model: device.model,
     media: device.media,
   };
-  if (device.format === "urf-direct") p.directDpi = device.dpi;
+  if (device.format === "urf-direct")
+    p.directDpi = device.settings?.dpi ?? device.dpi;
   if (device.format === "urf") {
     p.ppd = trustedPpd(root, config, device);
     p.pageSize = "Letter";
@@ -530,25 +584,79 @@ async function execute(root, request) {
     photo: device.media === PHOTO,
     maxPages: device.media === media ? 100 : 1,
   };
-  if (request.action === "prepare") {
+  if (request.action === "submit") {
+    if (inputReady) {
+      const before = performance.now();
+      if (
+        request.kind === "print" &&
+        request.mime === "image/png" &&
+        device.supported === true &&
+        device.media === media &&
+        device.format === "urf-direct" &&
+        p.directDpi === device.dpi
+      ) {
+        selected.registeredLetter = true;
+        selected.validatedOptions = printCommand(
+          ["validate-letter", "selected"],
+          root,
+          undefined,
+          selected,
+        );
+        selected.validationMs = Math.round(performance.now() - before);
+      } else {
+        selected.initial =
+          request.stable ??
+          printCommand(["inspect", uri], root, undefined, selected);
+        selected.cached = !!request.stable;
+        selected.lookupMs = Math.round(performance.now() - before);
+      }
+      if (!(await inputReady)) throw Error("Unverified attachment");
+    }
+    const start = performance.now();
     if (request.kind === "test")
       writeFileSync(request.pdf, testPdf(device.media), { mode: 0o600 });
-    else
-      await preparePdf(request.input, request.mime, request.pdf, device.media);
-    return printCommand(
-      ["check", "selected", request.pdf],
+    else if (
+      device.media === media &&
+      p.directDpi &&
+      request.mime !== "application/pdf"
+    ) {
+      selected.imageRaster = await imageUrf(
+        request.input,
+        request.mime,
+        p.directDpi,
+        device.settings?.line_art,
+      );
+    } else if (request.mime !== "application/pdf")
+      await preparePdf(
+        request.input,
+        request.mime,
+        request.pdf,
+        device.media,
+        device.settings?.line_art,
+      );
+    else if (device.media === PHOTO) throw new Error("Expected photo");
+    const conversion_ms = Math.round(performance.now() - start);
+    selected.authorize = () =>
+      new Promise((resolve, reject) => {
+        process.once("disconnect", () =>
+          reject(new Error("Worker disconnected")),
+        );
+        process.once("message", (message) => resolve(message === "authorized"));
+        process.send("validated");
+      });
+    const receipt = await printCommand(
+      [
+        "--print",
+        "selected",
+        request.mime === "application/pdf" ? request.input : request.pdf,
+      ],
       root,
       undefined,
       selected,
     );
+    receipt.timings.conversion_ms = conversion_ms;
+    return receipt;
   }
-  if (request.action === "print")
-    return printCommand(
-      ["--print", "selected", request.pdf],
-      root,
-      undefined,
-      selected,
-    );
   if (request.action === "status")
     return printCommand(
       ["status", "selected", request.jobId],
@@ -566,11 +674,9 @@ if (
     const root = realpathSync(process.argv[2]);
     const file = localFile(root, process.argv[3]);
     if (!file) throw new Error("Missing local job input");
-    console.log(
-      JSON.stringify(
-        await execute(root, JSON.parse(readFileSync(file, "utf8"))),
-      ),
-    );
+    const result = await execute(root, JSON.parse(readFileSync(file, "utf8")));
+    if (process.send) process.send({ result });
+    else console.log(JSON.stringify(result));
   } catch (error) {
     console.error(
       error instanceof Error
@@ -578,5 +684,7 @@ if (
         : "Printer operation failed",
     );
     process.exitCode = 1;
+  } finally {
+    if (process.connected) process.disconnect();
   }
 }

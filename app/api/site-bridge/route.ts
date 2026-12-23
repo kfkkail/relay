@@ -1,8 +1,11 @@
 import { continuousRollLabel } from "@/lib/continuous-roll";
+import { requestsNativePrint } from "@/lib/print-routing";
 import {
-  getPrinterDashboard,
+  listRegisteredPrinters,
   getPrintStatus,
   queuePrinter,
+  stagedPrint,
+  queueAliasPrint,
 } from "@/lib/printers";
 import { ApiError } from "@/lib/api-error";
 import { headers, uuid, siteOwner } from "@/lib/site-auth";
@@ -39,14 +42,34 @@ export async function POST(request: Request) {
     ].includes(body.tool as string)
   ) {
     try {
-      if (body.tool === "get_printers" && exactKeys(["tool"])) {
-        const dashboard = await getPrinterDashboard(owner);
+      if (body.tool === "print_document" && !("printer_id" in body)) {
+        const parsed = stagedPrint.safeParse(args);
+        if (!parsed.success) return invalid();
+        const { request_id, attachment_id } = parsed.data;
         return Response.json(
           {
-            data: dashboard.printers.map((p) => ({
+            data: [
+              await queueAliasPrint(
+                owner,
+                request_id,
+                attachment_id,
+                parsed.data,
+              ),
+            ],
+          },
+          { headers },
+        );
+      }
+      if (body.tool === "get_printers" && exactKeys(["tool"])) {
+        const printers = await listRegisteredPrinters(owner);
+        return Response.json(
+          {
+            data: printers.map((p) => ({
               id: p.id,
               alias: p.alias,
               model: p.device.model,
+              media_keyword: p.device.media,
+              dpi: p.device.dpi ?? null,
               worker_id: p.worker_id,
               supported: p.device.supported === true,
               reason: p.device.reason ?? null,
@@ -133,6 +156,11 @@ export async function POST(request: Request) {
       typeof args.deliverable !== "string"
     )
       return invalid();
+    if (requestsNativePrint(args.title, args.instructions))
+      return Response.json(
+        { error: "Use print_document for physical printing." },
+        { status: 400, headers },
+      );
     let deliverable;
     try {
       deliverable = parseDeliverable(args.deliverable);

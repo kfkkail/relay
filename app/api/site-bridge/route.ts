@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { deliverableConflict, parseDeliverable } from "@/lib/deliverables";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 const headers = { "Cache-Control": "private, no-store" };
@@ -7,7 +8,12 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function POST(request: Request) {
   const owner = process.env.RELAY_SITE_BRIDGE_OWNER_ID;
   const digest = process.env.RELAY_SITE_BRIDGE_TOKEN_SHA256;
-  if (!owner || !uuid.test(owner) || !digest || !/^[0-9a-f]{64}$/i.test(digest)) {
+  if (
+    !owner ||
+    !uuid.test(owner) ||
+    !digest ||
+    !/^[0-9a-f]{64}$/i.test(digest)
+  ) {
     return new Response(null, { status: 404, headers });
   }
   const authorization = request.headers.get("authorization");
@@ -31,14 +37,168 @@ export async function POST(request: Request) {
     !body ||
     typeof body !== "object" ||
     Array.isArray(body) ||
-    Object.keys(body).length !== 1 ||
-    !("tool" in body) ||
-    !["get_tasks", "get_actions", "get_worker_status"].includes(
-      body.tool as string,
-    )
+    !("tool" in body)
   ) {
     return new Response(null, { status: 400, headers });
   }
+  const invalid = () => new Response(null, { status: 400, headers });
+  const args = body as Record<string, unknown>;
+  const exactKeys = (keys: string[]) =>
+    Object.keys(args).every((key) => keys.includes(key));
+  if (body.tool === "submit_task") {
+    if (
+      !exactKeys([
+        "tool",
+        "request_id",
+        "title",
+        "instructions",
+        "deliverable",
+      ]) ||
+      typeof args.request_id !== "string" ||
+      !uuid.test(args.request_id) ||
+      typeof args.title !== "string" ||
+      !args.title.trim() ||
+      args.title.trim().length > 160 ||
+      typeof args.instructions !== "string" ||
+      !args.instructions.trim() ||
+      args.instructions.trim().length > 100000 ||
+      typeof args.deliverable !== "string"
+    )
+      return invalid();
+    let deliverable;
+    try {
+      deliverable = parseDeliverable(args.deliverable);
+    } catch {
+      return invalid();
+    }
+    if (deliverableConflict(deliverable, args.instructions)) return invalid();
+    try {
+      const { data, error } = await createAdminClient().rpc(
+        "submit_site_bridge_task",
+        {
+          p_owner: owner,
+          p_task_id: args.request_id,
+          p_title: args.title.trim(),
+          p_instructions: args.instructions.trim(),
+          p_deliverable: deliverable,
+        },
+      );
+      if (!error && data === args.request_id.toLowerCase())
+        return Response.json(
+          { data: [{ task_id: data, submitted: true }] },
+          { headers },
+        );
+      if (error?.message === "Request ID already used")
+        return new Response(null, { status: 409, headers });
+    } catch {
+      // The database transaction may have committed. Retry with the same ID.
+    }
+    return new Response(null, { status: 503, headers });
+  }
+  if (body.tool === "get_task_result") {
+    if (
+      !exactKeys(["tool", "task_id", "offset", "source"]) ||
+      typeof args.task_id !== "string" ||
+      !uuid.test(args.task_id) ||
+      (args.offset !== undefined &&
+        (typeof args.offset !== "number" ||
+          !Number.isSafeInteger(args.offset) ||
+          args.offset < 0 ||
+          args.offset > 200000)) ||
+      (args.source !== undefined &&
+        args.source !== "latest" &&
+        args.source !== "accepted")
+    )
+      return invalid();
+    try {
+      const db = createAdminClient();
+      const { data: task, error: taskError } = await db
+        .from("tasks")
+        .select("id,title,status,deliverable,accepted_run_id,accepted_result")
+        .eq("id", args.task_id)
+        .eq("user_id", owner)
+        .is("conversation_id", null)
+        .maybeSingle();
+      if (taskError) return new Response(null, { status: 503, headers });
+      if (!task) return new Response(null, { status: 404, headers });
+      const { data: run, error: runError } = await db
+        .from("runs")
+        .select(
+          "id,status,attempt,result_markdown,error,queued_at,started_at,finished_at,result_documents(id,display_filename,mime_type,byte_size)",
+        )
+        .eq("task_id", task.id)
+        .eq("user_id", owner)
+        .order("attempt", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (runError) return new Response(null, { status: 503, headers });
+      const source = args.source === "accepted" ? "accepted" : "latest";
+      const value =
+        source === "accepted" ? task.accepted_result : run?.result_markdown;
+      const offset = (args.offset as number | undefined) ?? 0;
+      const characters = Array.from(value ?? "");
+      const text = characters.slice(offset, offset + 12000).join("");
+      const nextOffset =
+        offset + 12000 < characters.length ? offset + 12000 : null;
+      const taskInfo = {
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        deliverable: task.deliverable,
+        accepted_run_id: task.accepted_run_id,
+      };
+      const runInfo = run
+        ? {
+            id: run.id,
+            status: run.status,
+            attempt: run.attempt,
+            error: run.error?.slice(0, 2000) ?? null,
+            queued_at: run.queued_at,
+            started_at: run.started_at,
+            finished_at: run.finished_at,
+            result_documents: (run.result_documents ?? [])
+              .slice(0, 20)
+              .map(
+                (doc: {
+                  id: string;
+                  display_filename: string;
+                  mime_type: string;
+                  byte_size: number;
+                }) => ({
+                  id: doc.id,
+                  display_filename: doc.display_filename,
+                  mime_type: doc.mime_type,
+                  byte_size: doc.byte_size,
+                }),
+              ),
+          }
+        : null;
+      return Response.json(
+        {
+          data: [
+            {
+              task: taskInfo,
+              latest_run: runInfo,
+              source,
+              result_text: value == null ? null : text,
+              offset,
+              next_offset: nextOffset,
+            },
+          ],
+        },
+        { headers },
+      );
+    } catch {
+      return new Response(null, { status: 503, headers });
+    }
+  }
+  if (
+    !exactKeys(["tool"]) ||
+    !["get_tasks", "get_actions", "get_worker_status"].includes(
+      body.tool as string,
+    )
+  )
+    return invalid();
   try {
     const db = createAdminClient();
     const query =

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "app/api/mcp/**"
+      - "app/api/site-bridge/**"
       - "app/.well-known/oauth-protected-resource/**"
       - "lib/mcp*"
       - "lib/supabase/admin.ts"
@@ -40,7 +41,7 @@ jobs:
         run: npm ci
 
       - name: Test MCP authorization and routing
-        run: npm test -- lib/mcp.test.ts proxy.test.ts
+        run: npm test -- lib/mcp.test.ts proxy.test.ts app/api/site-bridge/route.test.ts
 
       - name: Check TypeScript
         run: npx --no-install tsc --noEmit

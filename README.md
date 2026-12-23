@@ -103,6 +103,37 @@ the last SSH session closes and starts it at boot before login. Remove the
 service without deleting its configuration or logs with
 `npm run worker:service:uninstall`.
 
+### Check openHAB access from a worker
+
+Run this optional check on the machine that runs the Relay worker. Replace the
+example URL with your openHAB address. The check sends no credentials and
+prints only the runtime version and item count.
+
+```sh
+node --input-type=module - http://openhab.local:8080/ <<'JS'
+const api = new URL("rest/", process.argv[2])
+async function read(path) {
+  const response = await fetch(new URL(path, api), {
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!response.ok) throw new Error(`GET /rest/${path} returned HTTP ${response.status}`)
+  return response.json()
+}
+const info = await read("")
+if (!info.runtimeInfo?.version) throw new Error("Missing openHAB runtime version")
+console.log("openHAB", info.runtimeInfo.version)
+const items = await read("items?fields=name")
+if (!Array.isArray(items)) throw new Error("Expected an item list")
+console.log("Readable items:", items.length)
+JS
+```
+
+An HTTP 401 or 403 means the server responded but denied anonymous access.
+If the hostname fails to resolve, try the server's LAN IP address. A successful
+check confirms read access from this worker only. It does not test device
+commands or access from the hosted dashboard.
+
 ## Deployment
 
 Connect this GitHub repository to Vercel and configure the web environment

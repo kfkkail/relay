@@ -93,14 +93,14 @@ const requested = [
   "urf-supported",
 ];
 
-function jobOptions(p, attrs) {
+function jobOptions(p, attrs, cached = false) {
   requireValue(
     attrs["printer-uuid"] === p.uuid &&
       attrs["printer-make-and-model"] === p.model,
     "Printer identity mismatch",
   );
   requireValue(
-    attrs["printer-is-accepting-jobs"] === "true",
+    cached || attrs["printer-is-accepting-jobs"] === "true",
     "Printer not accepting jobs",
   );
   const photo = p.media === PHOTO;
@@ -127,7 +127,7 @@ function jobOptions(p, attrs) {
       "Unsupported label print path",
     );
   for (const [key, value] of [
-    ["media-ready", p.media],
+    ...(cached ? [] : [["media-ready", p.media]]),
     ["document-format-supported", format],
     ["print-color-mode-supported", photo ? "color" : "monochrome"],
     ["sides-supported", "one-sided"],
@@ -533,7 +533,13 @@ export function printCommand(
         "Get-Printer-Attributes",
         "ATTR keyword requested-attributes " + requested.join(","),
       );
-    const attrs = timed("capabilities_ms", inspectDevice);
+    const early =
+      configuration?.authorize &&
+      p.media === LETTER &&
+      p.directDpi &&
+      configuration.initial;
+    const attrs = early || timed("capabilities_ms", inspectDevice);
+    if (early) timings.capabilities_ms = configuration.lookupMs;
     if (inspect) return attrs;
     if (status) {
       requireValue(
@@ -559,7 +565,11 @@ export function printCommand(
         jobId: path,
       };
     }
-    const options = jobOptions(p, attrs);
+    const options = jobOptions(
+      p,
+      attrs,
+      !!early && configuration.cached === true,
+    );
     let file;
     if (configuration?.imageRaster) {
       requireValue(
@@ -648,7 +658,9 @@ export function printCommand(
             jobOptions(p, fresh) === options,
             "Printer options changed",
           );
-          return submit();
+          const receipt = submit();
+          if (early) receipt.stable = fresh;
+          return receipt;
         })
         .finally(cleanup);
       deferred = true;

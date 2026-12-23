@@ -53,7 +53,7 @@ An upload creates a new ID. If its response is lost, repeat that upload before s
 
 ## Deployment and retention
 
-1. Apply `20261223010000_site_files.sql` after the Site submission migration through the existing Supabase workflow. Verify the `site-inputs` bucket is private with no client policies. The migration preserves old claim signatures and keeps file jobs off legacy workers.
+1. Apply `20261223020000_site_files.sql` after the Site submission migration through the existing Supabase workflow. Verify the `site-inputs` bucket is private with no client policies. The migration preserves old claim signatures and keeps file jobs off legacy workers.
 2. Configure a strong random server-only Vercel `CRON_SECRET` (separate from the bridge bearer) and deploy the API and `vercel.json`. Check the daily 04:17 UTC cleanup job. GET `/api/site-bridge/cleanup` requires that bearer. It processes up to 100 expired records and retries storage failures on later sweeps. Monitor backlog and repeat the authenticated sweep if necessary. Unbound uploads expire in one hour and bound files seven days after submission, even if queued or the task has been deleted. Access ends at expiry. Physical deletion follows on a successful sweep. Task metadata remains for idempotency. An expired rerun fails closed and needs a new task and uploads.
 3. Update and restart a Codex worker with `RELAY_CODEX_WORKSPACE` set. Only the Codex backend advertises `site_files`. Verify a PNG and PDF by comparing the worker's reported sizes and digests with the originals before enabling the Site changes. Disable file submission on the Site first if rolling back. Drain outstanding file tasks and retain cleanup until storage is empty.
 

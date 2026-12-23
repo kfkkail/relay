@@ -93,14 +93,14 @@ const requested = [
   "urf-supported",
 ];
 
-function jobOptions(p, attrs) {
+function jobOptions(p, attrs, cached = false) {
   requireValue(
     attrs["printer-uuid"] === p.uuid &&
       attrs["printer-make-and-model"] === p.model,
     "Printer identity mismatch",
   );
   requireValue(
-    attrs["printer-is-accepting-jobs"] === "true",
+    cached || attrs["printer-is-accepting-jobs"] === "true",
     "Printer not accepting jobs",
   );
   const photo = p.media === PHOTO;
@@ -127,7 +127,7 @@ function jobOptions(p, attrs) {
       "Unsupported label print path",
     );
   for (const [key, value] of [
-    ["media-ready", p.media],
+    ...(cached ? [] : [["media-ready", p.media]]),
     ["document-format-supported", format],
     ["print-color-mode-supported", photo ? "color" : "monochrome"],
     ["sides-supported", "one-sided"],
@@ -140,6 +140,10 @@ function jobOptions(p, attrs) {
     /^1(-[1-9]\d*)?$/.test(attrs["copies-supported"]),
     "Cannot verify one copy",
   );
+  return optionsFor(p, format, photo);
+}
+
+function optionsFor(p, format, photo) {
   const mediaOption = photo
     ? `ATTR collection media-col {
  MEMBER collection media-size {
@@ -474,11 +478,16 @@ export function printCommand(
       ...new Set(found.trim().split(/\s+/).filter(Boolean).map(endpoint)),
     ];
   }
+  const preflight =
+    action === "validate-letter" &&
+    args.length === 2 &&
+    configuration?.registeredLetter === true;
   const inspect = action === "inspect" && args.length === 2;
   const status =
     action === "status" && args.length === 3 && /^[1-9]\d{0,15}$/.test(path);
   requireValue(
-    inspect ||
+    preflight ||
+      inspect ||
       status ||
       (["check", "--print"].includes(action) && args.length === 3),
     "Use discover, inspect URI, check ALIAS PDF or --print ALIAS PDF",
@@ -539,7 +548,36 @@ export function printCommand(
         "Get-Printer-Attributes",
         "ATTR keyword requested-attributes " + requested.join(","),
       );
-    const attrs = timed("capabilities_ms", inspectDevice);
+    // A registered W8 profile determines the fixed Validate-Job attributes.
+    // Only the final live check can permit transmission of the document.
+    if (preflight) {
+      requireValue(
+        p.media === LETTER && !p.ppd && rasterGeometry(LETTER, p.directDpi),
+        "Invalid Letter profile",
+      );
+      const options = optionsFor(p, "image/urf", false);
+      request("Validate-Job", options);
+      return options;
+    }
+    const validated =
+      action === "--print" &&
+      configuration?.authorize &&
+      configuration.registeredLetter &&
+      configuration.imageRaster &&
+      p.media === LETTER &&
+      !p.ppd &&
+      rasterGeometry(LETTER, p.directDpi) &&
+      configuration.validatedOptions === optionsFor(p, "image/urf", false);
+    const early =
+      configuration?.authorize &&
+      p.media === LETTER &&
+      p.directDpi &&
+      configuration.initial;
+    const attrs = validated
+      ? null
+      : early || timed("capabilities_ms", inspectDevice);
+    if (validated) timings.validate_job_ms = configuration.validationMs;
+    if (early) timings.capabilities_ms = configuration.lookupMs;
     if (inspect) return attrs;
     if (status) {
       requireValue(
@@ -565,25 +603,59 @@ export function printCommand(
         jobId: path,
       };
     }
-    const options = jobOptions(p, attrs);
-    const pdf = workspaceFile(root, path);
-    ghostscriptEnvironment(root, env, bundle);
-    const pages = timed("pdf_validation_ms", () =>
-      validatePdf(pdf, { ...env, TMPDIR: dir }, run),
-    );
-    if (configuration?.maxPages)
+    const options = validated
+      ? configuration.validatedOptions
+      : jobOptions(p, attrs, !!early && configuration.cached === true);
+    let file;
+    if (configuration?.imageRaster) {
       requireValue(
-        pages <= configuration.maxPages,
-        "Document exceeds the native print page limit",
+        p.media === LETTER &&
+          p.directDpi &&
+          configuration.authorize &&
+          Buffer.isBuffer(configuration.imageRaster),
+        "Unexpected image raster",
       );
-    timed("validate_job_ms", () => request("Validate-Job", options));
-    const file = timed("render_ms", () =>
-      p.directDpi
-        ? renderDirect(dir, p, pdf, pages, env, run)
-        : p.ppd
-          ? render(root, dir, p, pdf, pages, env, bundle, run)
-          : pdf,
-    );
+      file = timed("render_ms", () => {
+        const raster = join(dir, "image.urf");
+        writeFileSync(raster, configuration.imageRaster, {
+          mode: 0o600,
+          flag: "wx",
+        });
+        const fd = openSync(raster, "r");
+        try {
+          validateRaster(
+            fd,
+            configuration.imageRaster.length,
+            1,
+            rasterGeometry(p.media, p.directDpi),
+          );
+        } finally {
+          closeSync(fd);
+        }
+        return raster;
+      });
+      if (!validated)
+        timed("validate_job_ms", () => request("Validate-Job", options));
+    } else {
+      const pdf = workspaceFile(root, path);
+      ghostscriptEnvironment(root, env, bundle);
+      const pages = timed("pdf_validation_ms", () =>
+        validatePdf(pdf, { ...env, TMPDIR: dir }, run),
+      );
+      if (configuration?.maxPages)
+        requireValue(
+          pages <= configuration.maxPages,
+          "Document exceeds the native print page limit",
+        );
+      timed("validate_job_ms", () => request("Validate-Job", options));
+      file = timed("render_ms", () =>
+        p.directDpi
+          ? renderDirect(dir, p, pdf, pages, env, run)
+          : p.ppd
+            ? render(root, dir, p, pdf, pages, env, bundle, run)
+            : pdf,
+      );
+    }
     const details = {
       printer: p.alias,
       media: p.media,
@@ -623,7 +695,9 @@ export function printCommand(
             jobOptions(p, fresh) === options,
             "Printer options changed",
           );
-          return submit();
+          const receipt = submit();
+          if (early) receipt.stable = fresh;
+          return receipt;
         })
         .finally(cleanup);
       deferred = true;

@@ -1,3 +1,4 @@
+import { compactPrintPng } from "@/lib/print-transfer";
 import { randomUUID } from "node:crypto";
 import { headers, uuid, siteOwner } from "@/lib/site-auth";
 import {
@@ -67,6 +68,10 @@ export async function receiveFile(request: Request, print: boolean) {
       !(await validFile(bytes, type))
     )
       return fail(422);
+    const printable =
+      options && type === "image/png" && options.media === "na_letter_8.5x11in"
+        ? await compactPrintPng(bytes, hash, options.line_art)
+        : bytes;
     const validated = performance.now();
     const id = randomUUID();
     const stem =
@@ -80,8 +85,8 @@ export async function receiveFile(request: Request, print: boolean) {
       id,
       file_name: stem + "." + ext,
       mime_type: type,
-      byte_size: size,
-      sha256: hash,
+      byte_size: printable.length,
+      sha256: printable === bytes ? hash : digest(printable),
     };
     const db = createAdminClient();
     // Reserve before writing so interrupted uploads are swept too.
@@ -92,12 +97,29 @@ export async function receiveFile(request: Request, print: boolean) {
       request_id: task,
     });
     if (reserved.error) return fail(503);
-    const uploaded = await db.storage.from(bucket).upload(id, bytes, {
+    const uploaded = await db.storage.from(bucket).upload(id, printable, {
       contentType: type,
       upsert: false,
       cacheControl: "0",
     });
     if (uploaded.error) return fail(503);
+    if (
+      options &&
+      type === "image/png" &&
+      printable.length <= 65536 &&
+      options.media === "na_letter_8.5x11in"
+    ) {
+      const receipt = await queueAliasPrint(
+        owner,
+        task,
+        id,
+        options,
+        true,
+        printable,
+      );
+      if (receipt)
+        return Response.json({ data: [receipt] }, { headers, status: 202 });
+    }
     const ready = await db
       .from("site_uploads")
       .update({ ready: true })
@@ -112,6 +134,7 @@ export async function receiveFile(request: Request, print: boolean) {
         event: "site_file",
         id: task,
         bytes: size,
+        stored_bytes: printable.length,
         upload_ms: Math.round(received - start),
         validation_ms: Math.round(validated - received),
         storage_ms: Math.round(stored - validated),

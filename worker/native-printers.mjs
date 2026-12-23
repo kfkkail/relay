@@ -1,3 +1,5 @@
+import { printCache } from "./print-cache.mjs";
+const cache = printCache();
 import { fork } from "node:child_process";
 
 import { createHash } from "node:crypto";
@@ -31,7 +33,7 @@ export function printerCapabilities(env = process.env) {
 }
 // Blocking utilities stay isolated. The child has no network credentials.
 // Only the parent can exchange a successful preflight for one authorization.
-function execute(root, config, authorize) {
+function execute(root, config, authorize, ready) {
   return new Promise((resolve, reject) => {
     const proc = fork(child, [root, config], {
       execArgv: [],
@@ -39,6 +41,13 @@ function execute(root, config, authorize) {
       silent: true,
       timeout: 240000,
     });
+    if (ready)
+      ready.then(
+        () => {
+          if (proc.connected) proc.send("input-ready");
+        },
+        () => proc.kill(),
+      );
     let error = "",
       result,
       requested = false;
@@ -81,7 +90,8 @@ export async function runPrinterJob(
     request(endpoint, { method: "POST", body: JSON.stringify(data) });
   let begun = false,
     dir,
-    jobId;
+    jobId,
+    ready;
   try {
     if (!workspace)
       throw new Error("Printer worker workspace is not configured");
@@ -98,7 +108,12 @@ export async function runPrinterJob(
       invoke ??
       (async (data, authorize) => {
         await writeFile(config, JSON.stringify(data), { mode: 0o600 });
-        return execute(root, config, authorize);
+        return execute(
+          root,
+          config,
+          authorize,
+          data.waitForInput ? ready : undefined,
+        );
       });
     if (job.kind === "discover") {
       const devices = await call({ action: "discover" });
@@ -118,6 +133,11 @@ export async function runPrinterJob(
     }
     if (!["test", "print"].includes(job.kind))
       throw new Error("Unknown native printer job");
+    const parallel =
+      !invoke &&
+      job.kind === "print" &&
+      job.printer?.media === "na_letter_8.5x11in" &&
+      job.printer.format === "urf-direct";
     if (job.kind === "print") {
       const f = job.file;
       if (
@@ -129,23 +149,42 @@ export async function runPrinterJob(
       )
         throw new Error("Invalid attachment metadata");
       const before = elapsed();
-      const bytes = await download(endpoint + "/file", f);
-      if (
-        bytes.length !== f.byte_size ||
-        createHash("sha256").update(bytes).digest("hex") !== f.sha256
-      )
-        throw new Error("Attachment checksum mismatch");
-      timings.download_ms = elapsed() - before;
-      await writeFile(input, bytes, { mode: 0o600 });
+      ready = (async () => {
+        const inline = job.inline_png;
+        if (
+          inline !== undefined &&
+          (f.mime_type !== "image/png" ||
+            f.byte_size > 65536 ||
+            typeof inline !== "string" ||
+            inline.length !== 4 * Math.ceil(f.byte_size / 3))
+        )
+          throw Error("Invalid print handoff");
+        const bytes =
+          inline === undefined
+            ? await download(endpoint + "/file", f)
+            : Buffer.from(inline, "base64");
+        if (
+          bytes.length !== f.byte_size ||
+          createHash("sha256").update(bytes).digest("hex") !== f.sha256
+        )
+          throw new Error("Attachment checksum mismatch");
+        timings.download_ms = elapsed() - before;
+        await writeFile(input, bytes, { mode: 0o600 });
+      })();
+      if (!parallel) await ready;
+      else ready.catch(() => {});
     }
     const base = { printer: job.printer, pdf };
-    const receipt = await call(
+    const resultPromise = call(
       {
         ...base,
         action: "submit",
         kind: job.kind,
         input,
         mime: job.file?.mime_type,
+        ...(parallel
+          ? { waitForInput: true, stable: cache.read(job.printer) }
+          : {}),
       },
       async () => {
         const before = elapsed();
@@ -156,6 +195,8 @@ export async function runPrinterJob(
         begun = true;
       },
     );
+    const receipt = await resultPromise;
+    if (parallel) cache.save(job.printer, receipt.stable);
     const receivedId = receipt?.jobId;
     if (
       receipt?.status !== "accepted" ||
@@ -197,6 +238,7 @@ export async function runPrinterJob(
       /* Preserve the durable receipt. */
     }
   } catch (error) {
+    if (job.printer) cache.invalidate(job.printer);
     // Losing the HTTP receipt must never downgrade an already recorded
     // acceptance. Retry only its metadata, never the physical submission.
     if (jobId) {
@@ -227,6 +269,7 @@ export async function runPrinterJob(
         ...timings,
       }),
     );
+    if (ready) await ready.catch(() => {});
     if (dir) await rm(dir, { recursive: true, force: true });
   }
 }

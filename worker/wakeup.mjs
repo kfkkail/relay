@@ -14,13 +14,15 @@ export function createWakeSignal() {
     clear() {
       pending = false;
     },
-    async wait(milliseconds) {
-      if (pending) return;
+    async wait(milliseconds, signal) {
+      if (pending || signal?.aborted) return;
       await new Promise((resolve) => {
         const timer = setTimeout(finish, milliseconds);
         wake = finish;
+        signal?.addEventListener("abort", finish, { once: true });
         function finish() {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", finish);
           wake = undefined;
           resolve();
         }
@@ -88,4 +90,35 @@ export async function listenForWakeups({ request, notify, signal }) {
   } finally {
     await client?.removeAllChannels();
   }
+}
+
+// Codex CLI installation can take minutes. Keep the independent native
+// printer lane responsive without launching agents against a changing CLI.
+export async function duringCliUpdate(
+  update,
+  { wake, claim, run, stopping, onError },
+) {
+  if (!claim) return update;
+  const controller = new AbortController();
+  void update.then(
+    () => controller.abort(),
+    () => controller.abort(),
+  );
+  let notified = false;
+  while (!controller.signal.aborted && !stopping()) {
+    await wake.wait(2000, controller.signal);
+    if (controller.signal.aborted || stopping()) break;
+    if (wake.pending) {
+      notified = true;
+      wake.clear();
+    }
+    try {
+      const next = await claim();
+      if (next?.run?.job_kind === "native_printer") await run(next);
+    } catch (error) {
+      onError(error);
+    }
+  }
+  if (notified) wake.notify();
+  return update;
 }

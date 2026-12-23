@@ -12,6 +12,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { deflateSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
+import { imageUrf } from "./image-urf.mjs";
 import { printCommand } from "./print.mjs";
 
 import {
@@ -528,6 +529,12 @@ export async function setupPrinter(
   return candidate;
 }
 async function execute(root, request) {
+  const inputReady = request.waitForInput
+    ? new Promise((resolve) => {
+        process.once("message", (m) => resolve(m === "input-ready"));
+        process.once("disconnect", () => resolve(false));
+      })
+    : null;
   const config = readConfig(root);
   if (request.action === "discover") return discover(root, config);
   if (request.action === "setup")
@@ -569,10 +576,48 @@ async function execute(root, request) {
     maxPages: device.media === media ? 100 : 1,
   };
   if (request.action === "submit") {
+    if (inputReady) {
+      const before = performance.now();
+      if (
+        request.kind === "print" &&
+        request.mime === "image/png" &&
+        device.supported === true &&
+        device.media === media &&
+        device.format === "urf-direct" &&
+        p.directDpi === device.dpi
+      ) {
+        selected.registeredLetter = true;
+        selected.validatedOptions = printCommand(
+          ["validate-letter", "selected"],
+          root,
+          undefined,
+          selected,
+        );
+        selected.validationMs = Math.round(performance.now() - before);
+      } else {
+        selected.initial =
+          request.stable ??
+          printCommand(["inspect", uri], root, undefined, selected);
+        selected.cached = !!request.stable;
+        selected.lookupMs = Math.round(performance.now() - before);
+      }
+      if (!(await inputReady)) throw Error("Unverified attachment");
+    }
     const start = performance.now();
     if (request.kind === "test")
       writeFileSync(request.pdf, testPdf(device.media), { mode: 0o600 });
-    else if (request.mime !== "application/pdf")
+    else if (
+      device.media === media &&
+      p.directDpi &&
+      request.mime !== "application/pdf"
+    ) {
+      selected.imageRaster = await imageUrf(
+        request.input,
+        request.mime,
+        p.directDpi,
+        device.settings?.line_art,
+      );
+    } else if (request.mime !== "application/pdf")
       await preparePdf(
         request.input,
         request.mime,

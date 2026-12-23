@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
+  continuousRollReady,
   mediaDimensions,
   loadedLabelMedia,
   directResolution,
@@ -31,6 +32,23 @@ const attrs = {
   "sides-supported": "one-sided",
   "urf-supported": "W8,RS300",
 };
+it("bounds cut lengths in IPP units even when the roll advertises a wider range", () => {
+  for (const length of [1270, 2400, 7450, 30000]) {
+    expect(continuousRollReady(attrs, length)).toBe(true);
+  }
+  for (const length of [1269, 30001, 100000, 2400.5, NaN, "2400"]) {
+    expect(continuousRollReady(attrs, length)).toBe(false);
+  }
+  expect(rasterGeometry(roll, 300, 2400)).toEqual({
+    width: 732,
+    height: 283,
+    dpi: 300,
+  });
+  expect(rasterGeometry(LETTER, 300, 2400)).toEqual(
+    rasterGeometry(LETTER, 300),
+  );
+});
+
 it("detects a 62 mm continuous roll, not the default label", () => {
   expect(mediaDimensions(roll)).toEqual({ widthMm: 62, heightMm: 50 });
   expect(
@@ -194,6 +212,89 @@ it.skipIf(!gsAvailable)(
           config,
         ),
       ).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+// Real PDF interpretation and URF encoding. Only IPP transport is simulated.
+it.skipIf(!gsAvailable).each([
+  ["custom_62x24mm", 2400],
+  ["custom_62x74.5mm", 7450],
+  [LETTER, 5000],
+  ["custom_62x12mm", null],
+  ["custom_62x90mm", null],
+])(
+  "checks and submits the same measured cut for %s",
+  async (paper, expected) => {
+    const root = mkdtempSync(join(tmpdir(), "relay-roll-"));
+    try {
+      const pdf = join(root, "label.pdf");
+      writeFileSync(pdf, testPdf(paper));
+      let checks = 0;
+      const operations = [];
+      const run = (command, args, options) => {
+        if (command === "gs") return execFileSync(command, args, options);
+        const script = readFileSync(args.at(-1), "utf8");
+        const response = "RECEIVED: 100 bytes\n status-code = successful-ok\n";
+        if (script.includes("Get-Printer-Attributes")) {
+          checks++;
+          // Simulate a change after authorization that still permits the default cut.
+          const limit =
+            paper === "custom_62x90mm" && checks === 2 ? 6000 : 100000;
+          return (
+            response +
+            Object.entries(attrs)
+              .map(
+                ([k, v]) =>
+                  " " +
+                  k +
+                  " (keyword) = " +
+                  v.replace("100000", String(limit)),
+              )
+              .join("\n")
+          );
+        }
+        const operation = script.match(/OPERATION (\S+)/)[1];
+        operations.push(operation);
+        expect(script).toContain(
+          "MEMBER integer y-dimension " + (expected ?? 9000) + "\n",
+        );
+        if (operation === "Print-Job") {
+          const raster = readFileSync(args[args.indexOf("-f") + 1]);
+          expect(raster.readUInt32BE(24)).toBe(732);
+          expect(raster.readUInt32BE(28)).toBe(
+            Math.round((expected * 300) / 2540),
+          );
+        }
+        return response + " job-id (integer) = 42\n";
+      };
+      const submit = async () =>
+        printCommand(["--print", "label", pdf], root, run, {
+          printers: [
+            {
+              alias: "label",
+              uri,
+              uuid,
+              model: attrs["printer-make-and-model"],
+              media: roll,
+              directDpi: 300,
+            },
+          ],
+          maxPages: 1,
+          authorize: () => true,
+        });
+      if (expected === null) {
+        await expect(submit()).rejects.toThrow(/outside supported roll range/);
+        expect(operations).toEqual(
+          paper === "custom_62x12mm" ? [] : ["Validate-Job"],
+        );
+      } else {
+        await expect(submit()).resolves.toMatchObject({ status: "accepted" });
+        expect(operations).toEqual(["Validate-Job", "Print-Job"]);
+        expect(checks).toBe(2);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

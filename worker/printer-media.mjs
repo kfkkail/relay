@@ -1,7 +1,8 @@
 // Only recognized paper keywords with bounded physical dimensions are usable.
-// Continuous rolls use an explicit, conservative initial 50 mm cut length.
+// Setup, images and PDFs without a 62 mm page width use the default cut.
 // The printer must advertise that length in the loaded media-size range.
 export const CONTINUOUS_LABEL_LENGTH_MM = 50;
+export const ROLL_62 = "roll_current_62x0mm";
 export const PHOTO = "na_5x7_5x7in";
 export const LETTER = "na_letter_8.5x11in";
 export const isLabelPrinter = (model) =>
@@ -16,24 +17,30 @@ export function mediaDimensions(keyword) {
   const factor = m[3] === "in" ? 25.4 : 1;
   const widthMm = Number(m[1]) * factor,
     heightMm = Number(m[2]) * factor;
-  if (keyword === "roll_current_62x0mm")
+  if (keyword === ROLL_62)
     return { widthMm: 62, heightMm: CONTINUOUS_LABEL_LENGTH_MM };
   return widthMm >= 10 && widthMm <= 63 && heightMm >= 10 && heightMm <= 300
     ? { widthMm, heightMm }
     : null;
 }
-export function continuousRollReady(attrs) {
+export function continuousRollReady(
+  attrs,
+  length = CONTINUOUS_LABEL_LENGTH_MM * 100,
+) {
   // ipptool renders nested collection members inline. Require a single
   // loaded collection and an integer 62 mm width / explicit length range.
   const col = attrs["media-col-ready"] ?? "";
   const x = [...col.matchAll(/\bx-dimension\s*=\s*(\d+)\b/g)];
   const y = [...col.matchAll(/\by-dimension\s*=\s*(\d+)\s*-\s*(\d+)\b/g)];
   return (
+    Number.isInteger(length) &&
+    length >= 1000 &&
+    length <= 30000 &&
     x.length === 1 &&
     y.length === 1 &&
     Number(x[0][1]) === 6200 &&
-    Number(y[0][1]) <= CONTINUOUS_LABEL_LENGTH_MM * 100 &&
-    Number(y[0][2]) >= CONTINUOUS_LABEL_LENGTH_MM * 100
+    Number(y[0][1]) <= length &&
+    Number(y[0][2]) >= length
   );
 }
 export function loadedLabelMedia(attrs) {
@@ -42,7 +49,7 @@ export function loadedLabelMedia(attrs) {
       m !== LETTER &&
       m !== PHOTO &&
       mediaDimensions(m) &&
-      (m !== "roll_current_62x0mm" || continuousRollReady(attrs)),
+      (m !== ROLL_62 || continuousRollReady(attrs)),
   );
   // If the printer reports multiple sizes, do not choose a roll arbitrarily.
   return ready.length === 1 ? ready[0] : null;
@@ -61,9 +68,11 @@ export function directResolution(attrs, media = LETTER, requested) {
     ) ?? null
   );
 }
-export function rasterGeometry(media, dpi) {
+export function rasterGeometry(media, dpi, rollLength) {
   const dims = mediaDimensions(media);
   if (!dims || ![200, 203, 300, 360, 600].includes(dpi)) return null;
+  if (media === ROLL_62 && rollLength !== undefined)
+    dims.heightMm = rollLength / 100;
   return {
     width: Math.round((dims.widthMm / 25.4) * dpi),
     height: Math.round((dims.heightMm / 25.4) * dpi),

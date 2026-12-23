@@ -83,7 +83,7 @@ export async function POST(request: Request) {
                       ? "Not detected"
                       : "Letter"
                     : p.device.media === "roll_current_62x0mm"
-                      ? "62 x 50 mm (continuous roll)"
+                      ? "62 mm continuous roll (PDF height, 50 mm default)"
                       : p.device.media,
             })),
           },

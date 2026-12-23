@@ -61,7 +61,7 @@ const modeLabel = (device: Device) =>
 function mediaLabel(device: Device) {
   if (isPhoto(device)) return "5 × 7 in glossy";
   if (device.media === "roll_current_62x0mm")
-    return "62 × 50 mm (continuous roll)";
+    return "62 mm continuous roll (PDF height, 50 mm default)";
   if (device.media === "na_letter_8.5x11in")
     return /^brother\s+ql-810wc?(?:\s+series)?$/i.test(device.model)
       ? "Roll not detected"

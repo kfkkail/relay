@@ -529,8 +529,11 @@ async function execute(root, request) {
     printers: [p],
     photo: device.media === PHOTO,
     maxPages: device.media === media ? 100 : 1,
+    preparedPath: request.spool,
+    preparedFingerprint: request.fingerprint,
   };
   if (request.action === "prepare") {
+    if (!request.spool) throw new Error("Missing private spool path");
     if (request.kind === "test")
       writeFileSync(request.pdf, testPdf(device.media), { mode: 0o600 });
     else
@@ -542,9 +545,9 @@ async function execute(root, request) {
       selected,
     );
   }
-  if (request.action === "print")
+  if (request.action === "print" && request.spool)
     return printCommand(
-      ["--print", "selected", request.pdf],
+      ["submit-prepared", "selected", request.spool],
       root,
       undefined,
       selected,

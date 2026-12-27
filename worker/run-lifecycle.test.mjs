@@ -53,6 +53,8 @@ else console.log(JSON.stringify({resultMarkdown:fs.existsSync(marker)?'updated':
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       response.setHeader("Content-Type", "application/json");
+      if (request.url === "/api/worker/house")
+        return response.writeHead(403).end('{"error":"House unavailable"}');
       if (request.url.endsWith("/wakeup")) return response.writeHead(204).end();
       if (request.url.endsWith("/claim")) {
         if (!checkedQueue) {
@@ -139,6 +141,8 @@ process.stdin.on("end", () => setTimeout(() => {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
         response.setHeader("Content-Type", "application/json");
+        if (request.url === "/api/worker/house")
+          return response.writeHead(403).end('{"error":"House unavailable"}');
         if (request.url.endsWith("/wakeup"))
           return response.writeHead(204).end();
         if (request.url.endsWith("/claim")) {

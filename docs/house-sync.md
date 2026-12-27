@@ -1,6 +1,6 @@
 # Private house viewer
 
-Open Settings → 3D House. The worker checks the promoted house on startup and every 15 minutes. After a successful sync the Mac can go offline. The browser still needs access to Relay and the Three.js CDN.
+Open Settings → 3D House. The worker checks the promoted house on startup and every 24 hours. After a successful sync the Mac can go offline. The browser still needs access to Relay and the Three.js CDN.
 
 The normal migration deploy creates the private `relay-house` bucket. No new environment variables are needed. The worker uses its existing Relay token and the GitHub CLI login of the account running the service. The server checks the worker owner's GitHub identity before accepting any bytes. The Supabase secret stays on the server.
 

@@ -101,7 +101,8 @@ export function startHouseSync(request, signal) {
           error.code ?? "",
         );
     } finally {
-      if (!signal.aborted) timer = setTimeout(tick, 15 * 60 * 1000).unref();
+      if (!signal.aborted)
+        timer = setTimeout(tick, 24 * 60 * 60 * 1000).unref();
     }
   }
   signal.addEventListener("abort", () => clearTimeout(timer), { once: true });

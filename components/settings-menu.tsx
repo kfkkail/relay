@@ -6,6 +6,7 @@ import {
   Bell,
   CarFront,
   ChevronDown,
+  House,
   Laptop,
   Printer,
   Settings,
@@ -118,6 +119,14 @@ export function SettingsMenu({
         >
           <CarFront size={20} />
           Vehicles
+        </Link>
+        <Link
+          className="settings-row"
+          href="/house"
+          onClick={() => setOpen(false)}
+        >
+          <House size={20} />
+          3D House
         </Link>
         <Link
           className="settings-row"

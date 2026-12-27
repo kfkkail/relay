@@ -10,5 +10,6 @@ export async function GET(
     data: { user },
   } = await client.auth.getUser();
   if (!canViewHouse(user)) return new Response(null, { status: 404 });
-  return houseAsset((await params).path.join("/"));
+  const [snapshot, ...path] = (await params).path;
+  return houseAsset(snapshot, path.join("/"));
 }

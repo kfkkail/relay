@@ -1,3 +1,4 @@
+import { startHouseSync } from "./house-sync.mjs";
 import { printerCapabilities, runPrinterJob } from "./native-printers.mjs";
 import { progressReporter } from "./chat-progress.mjs";
 import { CHAT_CONTRACT } from "./chat-contract.mjs";
@@ -54,6 +55,8 @@ function stop() {
 }
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
+
+startHouseSync(relayRequest, wakeConnection.signal);
 
 const wakeListener = listenForWakeups({
   request: relayRequest,

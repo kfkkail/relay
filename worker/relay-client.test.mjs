@@ -106,3 +106,14 @@ describe("Relay worker HTTP client", () => {
     }
   });
 });
+
+it("preserves the HTTP status of a rejected authorization", async () => {
+  const client = await clientFor((_req, response) => {
+    response.writeHead(503);
+    response.end('{"error":"Cannot authorize submission."}');
+  });
+  await expect(client.request("/begin")).rejects.toMatchObject({
+    httpStatus: 503,
+    message: "Cannot authorize submission.",
+  });
+});

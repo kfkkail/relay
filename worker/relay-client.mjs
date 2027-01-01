@@ -49,10 +49,13 @@ export function createRelayClient({
       return send(path, init, async (response, signal) => {
         if (response.status === 204) return null;
         const body = await jsonBody(response, signal);
-        if (!response.ok)
-          throw new Error(
+        if (!response.ok) {
+          const error = new Error(
             body.error || `Relay returned HTTP ${response.status}.`,
           );
+          error.httpStatus = response.status;
+          throw error;
+        }
         return body;
       });
     },

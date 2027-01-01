@@ -41,12 +41,24 @@ function execute(root, config, authorize, ready) {
       silent: true,
       timeout: 240000,
     });
+    // Retain the parent failure across SIGTERM. Wait for close before
+    // allowing runPrinterJob to remove the child's scratch directory.
+    let failure;
+    function stop(message) {
+      failure ??= new Error(message);
+      proc.kill();
+    }
     if (ready)
       ready.then(
         () => {
           if (proc.connected) proc.send("input-ready");
         },
-        () => proc.kill(),
+        (err) =>
+          stop(
+            err?.code === "ENOSPC"
+              ? "Printer workspace is out of space"
+              : "Printer attachment download, verification or staging failed",
+          ),
       );
     let error = "",
       result,
@@ -62,16 +74,26 @@ function execute(root, config, authorize, ready) {
         try {
           await authorize();
           if (proc.connected) proc.send("authorized");
-        } catch {
-          proc.kill();
+        } catch (err) {
+          stop(
+            err?.message === "Printer job is no longer available."
+              ? "Printer job is no longer available."
+              : "Relay could not authorize the print job",
+          );
         }
       } else if (message?.result) result = message.result;
     });
-    proc.once("close", (code) => {
-      if (code === 0 && result) resolve(result);
+    proc.once("close", (code, signal) => {
+      if (failure) reject(failure);
+      else if (code === 0 && result) resolve(result);
       else
         reject(
-          new Error(error.trim() || "Printer utility failed or timed out"),
+          new Error(
+            error.trim() ||
+              (signal
+                ? `Printer process stopped by ${signal}`
+                : `Printer process exited without a receipt (code ${code})`),
+          ),
         );
     });
   });
@@ -188,8 +210,24 @@ export async function runPrinterJob(
       },
       async () => {
         const before = elapsed();
-        const authorization = await send({ action: "begin" });
-        timings.begin_ms = elapsed() - before;
+        let authorization;
+        try {
+          try {
+            authorization = await send({ action: "begin" });
+          } catch (error) {
+            // Only the explicit RPC-unavailable response is retryable.
+            // The same job must still win working -> submitting. Never
+            // retry a lost response, a denial, or the physical Print-Job.
+            if (
+              error?.httpStatus !== 503 ||
+              error.message !== "Cannot authorize submission."
+            )
+              throw error;
+            authorization = await send({ action: "begin" });
+          }
+        } finally {
+          timings.begin_ms = elapsed() - before;
+        }
         if (authorization?.authorized !== true)
           throw new Error("Print authorization unavailable");
         begun = true;

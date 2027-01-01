@@ -1,5 +1,5 @@
 import { it, expect, vi } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -318,3 +318,106 @@ it("uses a verified inline PNG once and rejects corrupt bytes before authorizati
     ]);
     expect(download).not.toHaveBeenCalled();
   }));
+
+it("reports a parallel input failure instead of the child termination", async () =>
+  fixture(async ({ workspace, job }) => {
+    job.printer = { media: "na_letter_8.5x11in", format: "urf-direct" };
+    const request = vi.fn(async () => ({}));
+    await runPrinterJob(job, request, async () => Buffer.from("bad"), {
+      workspace,
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(request.mock.calls[0][1].body)).toMatchObject({
+      status: "failed",
+      message: "Printer attachment download, verification or staging failed",
+    });
+  }));
+
+it.each([503, 409, 0])(
+  "preserves the authorization outcome across the child boundary (%i)",
+  async (status) =>
+    fixture(async ({ workspace, job }) => {
+      // Run the real fork and IPC protocol with local stand-ins for both tools.
+      const bin = join(workspace, ".relay-print/usr/bin");
+      await mkdir(bin, { recursive: true });
+      await mkdir(join(workspace, ".relay-print/usr/lib"));
+      await mkdir(join(workspace, ".relay-print/usr/share/ghostscript/10"), {
+        recursive: true,
+      });
+      await writeFile(
+        join(bin, "gs"),
+        "#!/bin/sh\necho 'Processing pages 1 through 1.'\necho 'Page 1'\n",
+        { mode: 0o700 },
+      );
+      await writeFile(
+        join(bin, "ipptool"),
+        `#!/bin/sh
+echo "$*" >> "$0.calls"
+cat <<'END'
+RECEIVED: 240 bytes in response
+ status-code = successful-ok (successful-ok)
+ printer-uuid (uri) = urn:uuid:11111111-2222-3333-4444-555555555555
+ printer-make-and-model (textWithoutLanguage) = Test
+ printer-is-accepting-jobs (boolean) = true
+ media-ready (keyword) = na_letter_8.5x11in
+ document-format-supported (mimeMediaType) = application/pdf
+ print-color-mode-supported (keyword) = monochrome
+ sides-supported (keyword) = one-sided
+ copies-supported (rangeOfInteger) = 1-99
+ job-id (integer) = 42
+ job-state (enum) = completed
+END
+`,
+        { mode: 0o700 },
+      );
+      job.kind = "test";
+      job.printer = {
+        uri: "ipps://192.168.50.123:631/ipp/print",
+        model: "Test",
+        uuid: "urn:uuid:11111111-2222-3333-4444-555555555555",
+        media: "na_letter_8.5x11in",
+        format: "pdf",
+      };
+      let attempts = 0;
+      const results = [];
+      await runPrinterJob(
+        job,
+        async (_, init) => {
+          const data = JSON.parse(init.body);
+          if (data.action === "begin") {
+            if (++attempts === 1)
+              throw Object.assign(
+                new Error(
+                  status === 409
+                    ? "Printer job is no longer available."
+                    : status === 503
+                      ? "Cannot authorize submission."
+                      : "private detail",
+                ),
+                { httpStatus: status },
+              );
+            return { authorized: true };
+          }
+          results.push(data);
+        },
+        vi.fn(),
+        { workspace },
+      );
+      expect(results[0]?.timings.begin_ms).toEqual(expect.any(Number));
+      expect(attempts).toBe(status === 503 ? 2 : 1);
+      const calls = await readFile(join(bin, "ipptool.calls"), "utf8");
+      expect(calls.match(/Print-Job\.test/g) ?? []).toHaveLength(
+        status === 503 ? 1 : 0,
+      );
+      if (status === 503)
+        expect(results.map((r) => r.status)).toEqual(["accepted", "completed"]);
+      else
+        expect(results[0]).toMatchObject({
+          status: "failed",
+          message:
+            status === 409
+              ? "Printer job is no longer available."
+              : "Relay could not authorize the print job",
+        });
+    }),
+);
